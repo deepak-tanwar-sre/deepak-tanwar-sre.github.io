@@ -66,6 +66,7 @@ struct SettingsView: View {
 
             Section("Last dictation") {
                 if let error = engine.lastError { Text(error).foregroundStyle(.red) }
+                if !engine.aiStatus.isEmpty { Text(engine.aiStatus).font(.caption) }
                 if !engine.lastText.isEmpty {
                     Text(engine.lastText).textSelection(.enabled)
                     if !engine.lastRaw.isEmpty, engine.lastRaw != engine.lastText {

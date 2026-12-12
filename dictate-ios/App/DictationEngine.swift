@@ -511,12 +511,15 @@ final class DictationEngine: ObservableObject {
                                                                 polish: polish, englishPass: englishPass,
                                                                 apiKey: groqKeyTrimmed)
                 addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
-                if !cleaned.isEmpty { return cleaned }
+                if !cleaned.isEmpty {
+                    return hinglish ? await GroqTranscriber.ensureRoman(cleaned, apiKey: groqKeyTrimmed) : cleaned
+                }
             } catch {
                 addLog("AI cleanup failed, using raw text: \(error.localizedDescription)")
             }
         }
-        guard hinglish, !geminiKey.isEmpty else { return text }
+        guard hinglish else { return text }
+        guard !geminiKey.isEmpty else { return await GroqTranscriber.ensureRoman(text, apiKey: groqKeyTrimmed) }
         let started = Date()
         do {
             let roman = try await CloudTranscriber.romanizeHinglish(text, model: cloudModel, apiKey: geminiKey)

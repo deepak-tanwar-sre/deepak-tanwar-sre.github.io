@@ -437,31 +437,8 @@ enum GroqTranscriber {
         let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
         if !words.isEmpty { user = "Names/words to spell exactly: \(words)\n" + user }
 
-        let body: [String: Any] = [
-            "model": model,
-            "temperature": 0,
-            "max_tokens": 1024,
-            "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
-        ]
-        var request = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/chat/completions")!)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
         let started = Date()
-        let (data, response) = try await session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        guard status == 200 else {
-            if status == 404 || status == 400 { chatModel = ""; UserDefaults.standard.removeObject(forKey: "groqChatModel") }
-            let message = (json?["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
-            throw CloudTranscriber.CloudError.http(status, message)
-        }
-        let message = (json?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]
-        var text = message?["content"] as? String ?? ""
-        // Some reasoning models wrap their thoughts in <think>…</think>: drop that part.
-        text = text.replacingOccurrences(of: #"(?s)<think>.*?</think>"#, with: "", options: .regularExpression)
+        let text = try await chat(model: model, system: system, user: user, apiKey: apiKey)
         lastInfo = String(format: "AI cleanup %@ · %.1fs", model, Date().timeIntervalSince(started))
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
         let longest = raw.split(whereSeparator: \.isWhitespace).count >= english.split(whereSeparator: \.isWhitespace).count ? raw : english
@@ -470,6 +447,74 @@ enum GroqTranscriber {
             return raw
         }
         return cleaned
+    }
+
+    /// One Groq chat request. Reasoning models are told to think briefly and keep their reasoning
+    /// out of the answer, so the reply is just the text (and fast).
+    private static func chat(model: String, system: String, user: String, apiKey: String) async throws -> String {
+        var body: [String: Any] = [
+            "model": model,
+            "temperature": 0,
+            "max_tokens": 2048,
+            "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
+        ]
+        if model.contains("gpt-oss") { body["reasoning_effort"] = "low" }
+        if model.contains("qwen3") { body["reasoning_format"] = "hidden" }
+        var request = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/chat/completions")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200 else {
+            // Model retired or not allowed: pick a fresh one next time.
+            if status == 404 || status == 400 { chatModel = ""; UserDefaults.standard.removeObject(forKey: "groqChatModel") }
+            let message = (json?["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
+            throw CloudTranscriber.CloudError.http(status, "\(model): \(message)")
+        }
+        let message = (json?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]
+        var text = message?["content"] as? String ?? ""
+        // Some reasoning models wrap their thoughts in <think>…</think>: drop that part.
+        text = text.replacingOccurrences(of: #"(?s)<think>.*?</think>"#, with: "", options: .regularExpression)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
+        guard !text.isEmpty else { throw CloudTranscriber.CloudError.http(0, "\(model) returned no text") }
+        return text
+    }
+
+    static func containsDevanagari(_ s: String) -> Bool {
+        s.unicodeScalars.contains { (0x0900...0x097F).contains($0.value) }
+    }
+
+    /// Hinglish must never come out in Devanagari: convert with AI, or with Apple's built-in
+    /// transliteration if the AI is unavailable.
+    static func ensureRoman(_ text: String, apiKey: String) async -> String {
+        guard containsDevanagari(text) else { return text }
+        if !apiKey.isEmpty, let model = try? await ensureChatModel(apiKey: apiKey) {
+            let system = """
+            Rewrite the text in Roman/Latin letters exactly how Indians type Hinglish on WhatsApp \
+            (e.g. "मुझे नहीं पता" -> "Mujhe nahi pata"). Keep English words in English spelling. \
+            Do not translate, answer or add anything. Return only the rewritten text.
+            """
+            if let roman = try? await chat(model: model, system: system, user: text, apiKey: apiKey),
+               !containsDevanagari(roman) {
+                return roman
+            }
+        }
+        return latinFallback(text)
+    }
+
+    /// Offline transliteration (rough, but readable Roman letters).
+    static func latinFallback(_ text: String) -> String {
+        #if canImport(Darwin)
+        let latin = text.applyingTransform(.toLatin, reverse: false)?
+            .applyingTransform(.stripDiacritics, reverse: false) ?? text
+        return latin.replacingOccurrences(of: "।", with: ".")
+        #else
+        return text
+        #endif
     }
 
     /// Checks the key by listing models (no audio, no quota used). Returns seconds taken.

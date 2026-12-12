@@ -19,6 +19,8 @@ final class MacEngine: ObservableObject {
     @Published private(set) var history: [String] = UserDefaults.standard.stringArray(forKey: "history") ?? []
     @Published private(set) var log: [String] = UserDefaults.standard.stringArray(forKey: "log") ?? []
     @Published private(set) var testResult = ""
+    /// What happened in the AI edit step for the last dictation (shown in Settings).
+    @Published private(set) var aiStatus = ""
     @Published private(set) var accessibilityOK = Paster.isTrusted
     @Published private(set) var micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
 
@@ -258,18 +260,25 @@ final class MacEngine: ObservableObject {
             if Task.isCancelled { return }
             if !text.isEmpty, aiCleanup {
                 if Self.cleanKey(groqKey).isEmpty {
-                    addLog("AI cleanup skipped: add your Groq key")
+                    aiStatus = "AI edit skipped: add your Groq key in Settings"
                 } else {
                     do {
                         let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
                                                                         context: "", polish: polish,
                                                                         englishPass: englishPass, apiKey: Self.cleanKey(groqKey))
-                        addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
-                        if !cleaned.isEmpty { text = cleaned }
+                        aiStatus = "✅ " + GroqTranscriber.lastInfo
+                        text = cleaned
                     } catch {
-                        addLog("AI cleanup failed, using raw text: \(error.localizedDescription)")
+                        aiStatus = "❌ AI edit failed: \(friendly(error))"
                     }
                 }
+                addLog(aiStatus)
+            } else if !aiCleanup {
+                aiStatus = "AI edit is off"
+            }
+            if language == "hinglish", GroqTranscriber.containsDevanagari(text) {
+                text = await GroqTranscriber.ensureRoman(text, apiKey: Self.cleanKey(groqKey))
+                addLog("Converted Devanagari to Roman Hinglish")
             }
             if Task.isCancelled { return }
             addLog(String(format: "Done in %.1fs", Date().timeIntervalSince(started)))
