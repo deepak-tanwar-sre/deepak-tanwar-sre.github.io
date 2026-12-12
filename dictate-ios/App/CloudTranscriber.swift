@@ -380,24 +380,32 @@ enum GroqTranscriber {
 
     /// Extra instructions when two listenings of the same audio are given (Hinglish dual pass).
     static let dualPassRules = """
-    You get TWO listenings of the SAME audio. The speaker mixes Hindi and English in one sentence.
-    - Listening A was decoded as Hindi (may be in Devanagari): Hindi words are right, but English words \
-    come out as nonsense look-alikes (e.g. "priyate" for "create", "priyuz" for "reuse").
-    - Listening B was decoded as English: English words are right, but Hindi parts may be \
-    translated or garbled.
-    Combine them: take each English word/phrase from B and each Hindi word from A, in the order spoken. \
-    Write Hindi in Roman letters and English in normal English spelling. Do not translate either part.
+    You get TWO listenings of the SAME audio. The speaker may mix Hindi and English.
+    - Listening A (Hindi mode) is the MAIN transcript. Its Hindi words are what the speaker said. It may be \
+    in Devanagari. Its only weakness: English words come out as nonsense look-alikes \
+    (e.g. "priyate" for "create", "priyuz" for "reuse", "इंस्टॉल" for "install").
+    - Listening B (English mode) is ONLY a helper for spelling those English words. B usually TRANSLATES \
+    the Hindi parts into English: those translations were NOT spoken. Never copy them.
+
+    How to combine:
+    1. Start from A and keep every real Hindi word, in the same order, written in Roman letters.
+    2. Only where A has a garbled look-alike of an English word, replace it with the matching English word from B.
+    3. If A is ordinary Hindi with no garbled words, output A in Roman letters and ignore B completely.
+    Never translate Hindi to English or English to Hindi.
 
     Examples:
+    A: मुझे कुछ समझ नहीं आ रहा है, ये कैसे करना है
+    B: I don't understand anything, how to do this
+    Output: Mujhe kuch samajh nahi aa raha hai, ye kaise karna hai.
     A: aai vant tu sheyar dis fail kyonki vo use kar sakta hai
     B: I want to share this file because he can use it
     Output: I want to share this file kyunki vo use kar sakta hai.
-    A: mujhe ek nayi presantesan banani hai kyonki kal klaayant meeting hai
+    A: मुझे एक नई प्रेजेंटेशन बनानी है क्योंकि कल क्लाइंट मीटिंग है
     B: I have to make a new presentation because tomorrow there is a client meeting
     Output: Mujhe ek nayi presentation banani hai kyunki kal client meeting hai.
-    A: aapko daun lod karke inastol kar lena
-    B: You download it and install it.
-    Output: Aap download karke install kar lena.
+    A: कल शाम को मिलते हैं
+    B: Let's meet tomorrow evening
+    Output: Kal shaam ko milte hain.
     """
 
     /// Transcribes the same clip twice in parallel (Hindi mode + English mode) for code-mixed speech.
