@@ -29,6 +29,9 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                     if !engine.lastText.isEmpty {
                         Text(engine.lastText).textSelection(.enabled)
+                        if !engine.lastRaw.isEmpty && engine.lastRaw != engine.lastText {
+                            Text("Heard: \(engine.lastRaw)").font(.caption).foregroundStyle(.secondary)
+                        }
                         Button(copied ? "Copied ✓" : "Copy") {
                             UIPasteboard.general.string = engine.lastText
                             copied = true
@@ -99,6 +102,13 @@ struct ContentView: View {
                         }
                         if engine.cloudProvider != "gemini" {
                             Toggle("AI cleanup (fix words, Hinglish, punctuation)", isOn: $engine.aiCleanup)
+                            if engine.aiCleanup {
+                                Picker("AI edit", selection: $engine.polish) {
+                                    Text("Light · fix errors").tag(false)
+                                    Text("Polish · also grammar").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                            }
                         }
                         Button("Test connection") { engine.testCloud() }
                         if !engine.testResult.isEmpty {

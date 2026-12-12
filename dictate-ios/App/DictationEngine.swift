@@ -70,6 +70,12 @@ final class DictationEngine: ObservableObject {
     @Published var aiCleanup = UserDefaults.standard.object(forKey: "aiCleanup") as? Bool ?? true {
         didSet { UserDefaults.standard.set(aiCleanup, forKey: "aiCleanup") }
     }
+    /// "AI edit" strength: false = Light (fix errors only), true = Polish (also smooth grammar).
+    @Published var polish = UserDefaults.standard.bool(forKey: "polish") {
+        didSet { UserDefaults.standard.set(polish, forKey: "polish") }
+    }
+    /// What the speech model heard before AI cleanup (shown as "Heard: …" in the app).
+    @Published private(set) var lastRaw = ""
     private var heartbeatTimer: Timer?
     private var server: LocalServer?
     /// Keyboard requests waiting for the transcript (`/stop` is answered when transcription ends).
@@ -483,12 +489,14 @@ final class DictationEngine: ObservableObject {
         if !words.isEmpty { prompt += " \(words)." }
         let text = try await GroqTranscriber.transcribe(clip, language: lang, prompt: prompt, apiKey: groqKeyTrimmed)
         addLog("Groq: \(GroqTranscriber.lastInfo)")
+        lastRaw = text
         guard !text.isEmpty else { return text }
+        if !aiCleanup { addLog("AI cleanup is off (Engine → AI cleanup)") }
         if aiCleanup {
             do {
                 let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
                                                                 context: linkContext.isEmpty ? SharedStore.readContext() : linkContext,
-                                                                apiKey: groqKeyTrimmed)
+                                                                polish: polish, apiKey: groqKeyTrimmed)
                 addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
                 if !cleaned.isEmpty { return cleaned }
             } catch {
@@ -511,10 +519,13 @@ final class DictationEngine: ObservableObject {
     private func transcribeWithSarvam(_ clip: [Float]) async throws -> String {
         let text = try await SarvamTranscriber.transcribe(clip, language: language, apiKey: sarvamKeyTrimmed)
         addLog("Sarvam: \(SarvamTranscriber.lastInfo) · raw: \(text.prefix(60))")
-        guard aiCleanup, !groqKeyTrimmed.isEmpty, !text.isEmpty else { return text }
+        lastRaw = text
+        guard !text.isEmpty else { return text }
+        guard aiCleanup else { addLog("AI cleanup is off (Engine → AI cleanup)"); return text }
+        guard !groqKeyTrimmed.isEmpty else { addLog("AI cleanup skipped: add your Groq key in Engine"); return text }
         do {
             let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
-                                                            context: linkContext, apiKey: groqKeyTrimmed)
+                                                            context: linkContext, polish: polish, apiKey: groqKeyTrimmed)
             addLog(GroqTranscriber.lastInfo)
             return cleaned.isEmpty ? text : cleaned
         } catch {
