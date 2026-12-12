@@ -38,7 +38,7 @@ On the iPhone, the first time only:
 
 1. `git pull && ./setup.sh`
 2. Install it: `./install-mac.sh` (builds the app, copies it to /Applications and opens it).
-   Pressing ▶︎ in Xcode with the **DictateMac** scheme only runs a temporary copy, for development.
+   Pressing ▶︎ in Xcode with the **Dictate Mac** scheme only runs a temporary copy, for development.
 3. A 🎙 icon appears in the menu bar. Allow **Microphone**, then **Accessibility**
    (System Settings → Privacy & Security → Accessibility → turn on Dictate).
 4. Menu bar icon → **Settings…** → paste your Groq key (and Sarvam key if you use it). The Mac keychain

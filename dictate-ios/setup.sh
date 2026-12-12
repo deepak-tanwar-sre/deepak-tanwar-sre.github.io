@@ -60,6 +60,6 @@ if [ -z "$TEAM_ID" ]; then
   echo "   then select the Dictate project → each target → Signing & Capabilities → Team."
 fi
 echo "Next:"
-echo "  iPhone: scheme 'Dictate'    → pick your iPhone at the top of Xcode → ▶︎ (Cmd+R)"
-echo "  Mac:    scheme 'DictateMac' → destination 'My Mac'                  → ▶︎ (Cmd+R)"
+echo "  iPhone: scheme 'Dictate iPhone' → pick your iPhone at the top of Xcode → ▶︎ (Cmd+R)"
+echo "  Mac:    scheme 'Dictate Mac'    → destination 'My Mac'                  → ▶︎ (Cmd+R)"
 open Dictate.xcodeproj

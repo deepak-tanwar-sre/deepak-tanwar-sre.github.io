@@ -99,3 +99,22 @@ targets:
         LSUIElement: false
         LSApplicationCategoryType: public.app-category.productivity
         NSMicrophoneUsageDescription: Dictate listens while you hold the hotkey and turns your voice into text.
+
+# Clearly named schemes (pick one at the top of Xcode): the iPhone app vs the Mac app.
+schemes:
+  Dictate iPhone:
+    build:
+      targets:
+        Dictate: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  Dictate Mac:
+    build:
+      targets:
+        DictateMac: all
+    run:
+      config: Debug
+    archive:
+      config: Release

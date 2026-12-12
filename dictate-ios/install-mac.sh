@@ -12,7 +12,7 @@ mkdir -p "$BUILD"
 echo "🔨 Building Dictate for Mac (1–3 minutes)…"
 
 build() {
-  xcodebuild -project Dictate.xcodeproj -scheme DictateMac -configuration Release \
+  xcodebuild -project Dictate.xcodeproj -scheme 'Dictate Mac' -configuration Release \
     -destination 'platform=macOS' -derivedDataPath "$BUILD" "$@" build >"$LOG" 2>&1
 }
 
