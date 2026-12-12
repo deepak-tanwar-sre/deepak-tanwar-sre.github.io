@@ -183,7 +183,7 @@ enum CloudTranscriber {
     }
 }
 
-/// Stores secrets (the API key) in the iOS Keychain instead of plain UserDefaults.
+/// Stores secrets (API keys) in the Keychain (iOS and macOS) instead of plain UserDefaults.
 enum KeychainStore {
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -196,8 +196,10 @@ enum KeychainStore {
         guard !value.isEmpty else { return }
         var item = query(account)
         item[kSecValueData as String] = Data(value.utf8)
+        #if os(iOS)
         // Readable while the phone is locked (after first unlock), so background dictation works.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
         SecItemAdd(item as CFDictionary, nil)
     }
 
@@ -376,6 +378,38 @@ enum GroqTranscriber {
         """
     }
 
+    /// Extra instructions when two listenings of the same audio are given (Hinglish dual pass).
+    static let dualPassRules = """
+    You get TWO listenings of the SAME audio. The speaker mixes Hindi and English in one sentence.
+    - Listening A was decoded as Hindi (may be in Devanagari): Hindi words are right, but English words \
+    come out as nonsense look-alikes (e.g. "priyate" for "create", "priyuz" for "reuse").
+    - Listening B was decoded as English: English words are right, but Hindi parts may be \
+    translated or garbled.
+    Combine them: take each English word/phrase from B and each Hindi word from A, in the order spoken. \
+    Write Hindi in Roman letters and English in normal English spelling. Do not translate either part.
+
+    Examples:
+    A: aai vant tu sheyar dis fail kyonki vo use kar sakta hai
+    B: I want to share this file because he can use it
+    Output: I want to share this file kyunki vo use kar sakta hai.
+    A: mujhe ek nayi presantesan banani hai kyonki kal klaayant meeting hai
+    B: I have to make a new presentation because tomorrow there is a client meeting
+    Output: Mujhe ek nayi presentation banani hai kyunki kal client meeting hai.
+    A: aapko daun lod karke inastol kar lena
+    B: You download it and install it.
+    Output: Aap download karke install kar lena.
+    """
+
+    /// Transcribes the same clip twice in parallel (Hindi mode + English mode) for code-mixed speech.
+    /// Groq answers in ~0.3s, so running both at once adds almost no delay.
+    static func transcribeHinglish(_ samples: [Float], prompt: String, apiKey: String) async throws -> (hindi: String, english: String) {
+        async let hindi = transcribe(samples, language: "hi", prompt: prompt, apiKey: apiKey)
+        async let english = try? transcribe(samples, language: "en", prompt: "", apiKey: apiKey)
+        let h = try await hindi
+        let e = await english ?? ""
+        return (h, e)
+    }
+
     /// Guard against the model answering/expanding instead of cleaning (from Likhari): reject output
     /// much longer than the input.
     static func passesLengthGuard(raw: String, cleaned: String) -> Bool {
@@ -386,11 +420,18 @@ enum GroqTranscriber {
 
     /// Turns a raw speech-recognition transcript into the text the user meant, like Wispr Flow:
     /// fixes misheard words from context, removes fillers, punctuates, writes in the chosen style.
+    /// englishPass: optional second transcript of the same audio decoded as English. Used for
+    /// Hinglish, where one decoding language garbles the other language's words.
     static func cleanUp(raw: String, language: String, customWords: String, context: String,
-                        polish: Bool = false, apiKey: String) async throws -> String {
+                        polish: Bool = false, englishPass: String = "", apiKey: String) async throws -> String {
         let model = try await ensureChatModel(apiKey: apiKey)
-        let system = cleanupPrompt(language: language, polish: polish)
+        let english = englishPass.trimmingCharacters(in: .whitespacesAndNewlines)
+        var system = cleanupPrompt(language: language, polish: polish)
         var user = "Raw transcript: \(raw)"
+        if !english.isEmpty {
+            system += "\n\n" + dualPassRules
+            user = "Listening A (Hindi mode): \(raw)\nListening B (English mode): \(english)"
+        }
         let trimmedContext = context.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedContext.isEmpty { user = "Text already typed before the cursor (context only, do not repeat it): \(trimmedContext)\n" + user }
         let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -423,7 +464,8 @@ enum GroqTranscriber {
         text = text.replacingOccurrences(of: #"(?s)<think>.*?</think>"#, with: "", options: .regularExpression)
         lastInfo = String(format: "AI cleanup %@ · %.1fs", model, Date().timeIntervalSince(started))
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
-        guard passesLengthGuard(raw: raw, cleaned: cleaned) else {
+        let longest = raw.split(whereSeparator: \.isWhitespace).count >= english.split(whereSeparator: \.isWhitespace).count ? raw : english
+        guard passesLengthGuard(raw: longest, cleaned: cleaned) else {
             lastInfo += " · rejected (output too long, kept raw)"
             return raw
         }

@@ -34,6 +34,21 @@ On the iPhone, the first time only:
 3. Speak → tap ⏹ on the keyboard → the text is typed into the chat.
 4. Next dictations happen without leaving WhatsApp while the session is on (default 15 min idle, configurable).
 
+## Mac app (menu bar, works in every app)
+
+1. `git pull && ./setup.sh`
+2. In Xcode, choose the **DictateMac** scheme and the **My Mac** destination at the top, then press ▶︎.
+3. A 🎙 icon appears in the menu bar. Allow **Microphone**, then **Accessibility**
+   (System Settings → Privacy & Security → Accessibility → turn on Dictate).
+4. Menu bar icon → **Settings…** → paste your Groq key (and Sarvam key if you use it). The Mac keychain
+   is separate from the iPhone's, so the keys are entered again here.
+5. Click into any text box (WhatsApp, Slack, Mail…), **hold Right ⌥ Option**, speak, release: the text is typed in.
+   Tap it once for hands-free mode, tap again to finish, **Esc** cancels.
+
+Notes: to keep it running after you close Xcode, copy the app from Xcode (Product → Show Build Folder →
+Products/Debug/Dictate.app) to /Applications and add it under System Settings → General → Login Items.
+After a rebuild macOS may ask for Accessibility again: switch Dictate off and on in that list.
+
 ## How it works
 ```
  WhatsApp + Dictate keyboard ──GET 127.0.0.1:51789/start──▶ Dictate app (background, mic session)
@@ -65,6 +80,14 @@ On the iPhone, the first time only:
   Get a key at https://aistudio.google.com/apikey and paste it in the app (stored in the iOS Keychain).
   Audio is sent to Google. Uses almost no memory, so iOS keeps the app alive in the background.
 - **On-device (WhisperKit):** fully offline and private. Fine for English, weak for Hindi.
+
+## Hinglish (mixed Hindi + English)
+
+A speech model decodes in one language at a time. Forced to Hindi, English words like "create a copy"
+come out as Hindi-sounding nonsense ("priyate ek priyuz"). Forced to English, the Hindi parts get translated.
+With **Hinglish + AI edit** on Groq, Dictate listens twice in parallel (Hindi mode and English mode, ~0.3 s each)
+and the AI merges the two, taking English words from one and Hindi words from the other.
+Sarvam (`translit` mode) is trained on Indian code-mixed speech and is the other good option.
 
 ## Good to know
 - **Free Apple ID:** the app stops opening after **7 days**. Plug in and press ▶︎ again to renew it;

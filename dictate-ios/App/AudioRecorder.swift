@@ -1,6 +1,6 @@
 import AVFoundation
 
-/// Captures microphone audio as 16 kHz mono Float32, the format Whisper expects.
+/// Captures microphone audio as 16 kHz mono Float32, the format Whisper expects. Used on iOS and macOS.
 ///
 /// The engine can keep running while idle (a "Flow session"). A running audio input keeps the app
 /// alive in the background (UIBackgroundModes: audio), so the keyboard can start recording later
@@ -39,11 +39,13 @@ final class AudioRecorder {
 
     func start() throws {
         guard !isRunning else { return }
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         // mixWithOthers: other apps' audio (WhatsApp sounds, music) won't interrupt our session.
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
+        #endif
         try startEngine()
         isRunning = true
     }
@@ -69,7 +71,9 @@ final class AudioRecorder {
         DispatchQueue.main.asyncAfter(deadline: .now() + delays[min(attempt, delays.count - 1)]) { [weak self] in
             guard let self, self.isRunning else { return }
             do {
+                #if os(iOS)
                 try AVAudioSession.sharedInstance().setActive(true)
+                #endif
                 if self.engine.isRunning { self.engine.stop() }
                 try self.startEngine()
                 self.onLog?("Mic restarted ✓")
@@ -90,7 +94,9 @@ final class AudioRecorder {
         engine.stop()
         isRunning = false
         lock.withLock { capturing = false; samples = [] }
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 
     func beginCapture() {

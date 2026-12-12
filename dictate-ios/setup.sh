@@ -59,5 +59,7 @@ if [ -z "$TEAM_ID" ]; then
   echo "ℹ️  No signing team found yet. In Xcode: Settings → Accounts → add your Apple ID,"
   echo "   then select the Dictate project → each target → Signing & Capabilities → Team."
 fi
-echo "Next: plug in your iPhone, pick it at the top of Xcode, press ▶︎ (Cmd+R)."
+echo "Next:"
+echo "  iPhone: scheme 'Dictate'    → pick your iPhone at the top of Xcode → ▶︎ (Cmd+R)"
+echo "  Mac:    scheme 'DictateMac' → destination 'My Mac'                  → ▶︎ (Cmd+R)"
 open Dictate.xcodeproj

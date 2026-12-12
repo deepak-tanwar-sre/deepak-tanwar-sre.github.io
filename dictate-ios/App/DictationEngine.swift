@@ -487,16 +487,29 @@ final class DictationEngine: ObservableObject {
         var prompt = lang == "hi" ? Self.hindiPrompt : ""
         let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
         if !words.isEmpty { prompt += " \(words)." }
-        let text = try await GroqTranscriber.transcribe(clip, language: lang, prompt: prompt, apiKey: groqKeyTrimmed)
+        // Hinglish + AI cleanup: listen twice (Hindi mode + English mode) and let the AI merge them, so
+        // English words in a Hindi sentence ("create a copy") aren't turned into Hindi-sounding nonsense.
+        let dualPass = hinglish && aiCleanup
+        var englishPass = ""
+        let text: String
+        if dualPass {
+            let both = try await GroqTranscriber.transcribeHinglish(clip, prompt: prompt, apiKey: groqKeyTrimmed)
+            text = both.hindi
+            englishPass = both.english
+            addLog("Groq dual pass · hi: \(text.prefix(50)) · en: \(englishPass.prefix(50))")
+        } else {
+            text = try await GroqTranscriber.transcribe(clip, language: lang, prompt: prompt, apiKey: groqKeyTrimmed)
+        }
         addLog("Groq: \(GroqTranscriber.lastInfo)")
-        lastRaw = text
+        lastRaw = englishPass.isEmpty ? text : "\(text)  |  \(englishPass)"
         guard !text.isEmpty else { return text }
         if !aiCleanup { addLog("AI cleanup is off (Engine → AI cleanup)") }
         if aiCleanup {
             do {
                 let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
                                                                 context: linkContext.isEmpty ? SharedStore.readContext() : linkContext,
-                                                                polish: polish, apiKey: groqKeyTrimmed)
+                                                                polish: polish, englishPass: englishPass,
+                                                                apiKey: groqKeyTrimmed)
                 addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
                 if !cleaned.isEmpty { return cleaned }
             } catch {
