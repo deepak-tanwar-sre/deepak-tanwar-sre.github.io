@@ -39,6 +39,7 @@ targets:
         UIRequiresFullScreen: true
         NSMicrophoneUsageDescription: Dictate turns your voice into text on this iPhone. Audio never leaves the device.
         UIBackgroundModes: [audio]
+        DictateSecret: $(DICTATE_SECRET)
         CFBundleURLTypes:
           - CFBundleURLName: dictate
             CFBundleURLSchemes: [dictate]
@@ -58,6 +59,10 @@ targets:
         CFBundleDisplayName: Dictate
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        DictateSecret: $(DICTATE_SECRET)
+        # Allow plain http to 127.0.0.1 (the Dictate app's local server); never leaves the phone.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController

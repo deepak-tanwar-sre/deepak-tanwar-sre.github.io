@@ -67,6 +67,12 @@ final class DictationEngine: ObservableObject {
         didSet { UserDefaults.standard.set(aiCleanup, forKey: "aiCleanup") }
     }
     private var heartbeatTimer: Timer?
+    private var server: LocalServer?
+    /// Keyboard requests waiting for the transcript (`/stop` is answered when transcription ends).
+    private var stopWaiters: [CheckedContinuation<LocalLink.Reply, Never>] = []
+    private var lastReply = LocalLink.Reply()
+    /// Text before the cursor in the other app, sent by the keyboard with `/start`.
+    private var linkContext = ""
     private var geminiKey: String { apiKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var groqKeyTrimmed: String { groqKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// Minutes the background session stays alive after the last dictation (0 = until you stop it).
@@ -130,6 +136,10 @@ final class DictationEngine: ObservableObject {
         }
 
         addLog("App launched")   // seeing this after a background period means iOS had killed the app
+        server = LocalServer(log: { [weak self] in self?.addLog($0) }) { [weak self] path, query in
+            await self?.handleLink(path, query) ?? LocalLink.Reply(ok: false)
+        }
+        server?.start()
         publish()
         applyEngine()
     }
@@ -222,6 +232,47 @@ final class DictationEngine: ObservableObject {
         publish()
     }
 
+    // MARK: Keyboard link (local HTTP)
+
+    private func handleLink(_ path: String, _ query: [String: String]) async -> LocalLink.Reply {
+        switch path {
+        case "/start":
+            linkContext = query["ctx"] ?? ""
+            addLog("Keyboard: start")
+            startRecording()
+            return linkStatus(ok: phase == .recording, error: phase == .recording ? nil : lastError)
+        case "/stop":
+            addLog("Keyboard: stop")
+            if phase == .recording { stopRecording() }
+            guard phase == .transcribing else { return linkStatus(ok: false, error: "Not recording") }
+            return await withCheckedContinuation { stopWaiters.append($0) }
+        case "/cancel":
+            cancelRecording()
+            return linkStatus()
+        case "/last":
+            return lastReply
+        default:   // "/status"
+            return linkStatus()
+        }
+    }
+
+    private func linkStatus(ok: Bool = true, error: String? = nil) -> LocalLink.Reply {
+        var r = LocalLink.Reply()
+        r.ok = ok
+        r.phase = phase.rawValue
+        r.session = sessionActive
+        r.ready = modelReady
+        r.resultId = lastReply.resultId
+        r.error = error
+        return r
+    }
+
+    private func answerWaiters(_ reply: LocalLink.Reply) {
+        let waiters = stopWaiters
+        stopWaiters = []
+        waiters.forEach { $0.resume(returning: reply) }
+    }
+
     private var lastAckLogged = ""
 
     private func heartbeat() {
@@ -238,6 +289,7 @@ final class DictationEngine: ObservableObject {
 
     func endSession() {
         heartbeatTimer?.invalidate()
+        answerWaiters(linkStatus(ok: false, error: "Session ended"))
         if sessionActive { addLog("Session ended") }
         if phase == .recording { _ = recorder.endCapture() }
         recorder.stop()
@@ -298,6 +350,7 @@ final class DictationEngine: ObservableObject {
 
     func cancelRecording() {
         guard phase == .recording else { return }
+        answerWaiters(linkStatus(ok: false, error: "Cancelled"))
         maxTimer?.invalidate()
         _ = recorder.endCapture()
         phase = .idle
@@ -423,7 +476,8 @@ final class DictationEngine: ObservableObject {
         if aiCleanup {
             do {
                 let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
-                                                                context: SharedStore.readContext(), apiKey: groqKeyTrimmed)
+                                                                context: linkContext.isEmpty ? SharedStore.readContext() : linkContext,
+                                                                apiKey: groqKeyTrimmed)
                 addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
                 if !cleaned.isEmpty { return cleaned }
             } catch {
@@ -491,6 +545,11 @@ final class DictationEngine: ObservableObject {
             UserDefaults.standard.set(history, forKey: "history")
         }
         resetIdleTimer()
+        var reply = linkStatus(ok: !text.isEmpty, error: error)
+        reply.resultId = UUID().uuidString
+        reply.text = text
+        lastReply = reply
+        answerWaiters(reply)
         publish(newResult: text, error: error)
     }
 

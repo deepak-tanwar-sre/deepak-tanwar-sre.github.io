@@ -36,16 +36,17 @@ On the iPhone, the first time only:
 
 ## How it works
 ```
- WhatsApp + Dictate keyboard ──(Darwin notification: start/stop)──▶ Dictate app (background)
-          ▲                                                       mic → 16 kHz → WhisperKit
-          └───────(named pasteboard: transcript)◀──────────────────────────┘
+ WhatsApp + Dictate keyboard ──GET 127.0.0.1:51789/start──▶ Dictate app (background, mic session)
+          ▲                   ──GET /stop (waits)───────▶ Groq Whisper → AI cleanup
+          └──────────── reply = transcript ◀──────────────────────────┘   → typed into WhatsApp
 ```
 - iOS **doesn't allow keyboards to use the microphone**, so the keyboard is a remote control for the
   app. Wispr Flow works the same way.
 - The app stays alive in the background with an active audio session (orange mic dot) while a session
   is on. Audio is only kept between your start/stop taps.
 - Whisper runs on CPU + Neural Engine only, because iOS blocks GPU work from background apps.
-- Named pasteboard + Darwin notifications need **no App Group**, so a free Apple ID works.
+- The link is a tiny HTTP server on the phone's loopback address (127.0.0.1) protected by a random
+  secret built into both targets. It needs **no App Group**, so a free Apple ID works.
 
 | File | Role |
 |---|---|

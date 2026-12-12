@@ -2,6 +2,7 @@
 Dictate.xcodeproj/
 Signing.xcconfig
 .bundle_prefix
+.dictate_secret
 .tools/
 App/Info.plist
 Keyboard/Info.plist
