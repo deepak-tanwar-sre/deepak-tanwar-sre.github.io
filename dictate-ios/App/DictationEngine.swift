@@ -1,0 +1,249 @@
+import AVFoundation
+import CoreML
+import SwiftUI
+import WhisperKit
+
+/// The brain of the app: loads Whisper, keeps the background "Flow session" alive,
+/// records on request (from this app or from the keyboard), transcribes on-device,
+/// and hands the text to the keyboard.
+@MainActor
+final class DictationEngine: ObservableObject {
+    static let shared = DictationEngine()
+
+    enum Phase: String { case idle, recording, transcribing }
+
+    static let models: [(id: String, label: String)] = [
+        ("openai_whisper-tiny.en", "Tiny · English · fastest"),
+        ("openai_whisper-base.en", "Base · English · recommended"),
+        ("openai_whisper-small.en", "Small · English · most accurate"),
+        ("openai_whisper-base", "Base · Multilingual (Hindi…)"),
+        ("openai_whisper-small", "Small · Multilingual"),
+    ]
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var sessionActive = false
+    @Published private(set) var modelReady = false
+    @Published private(set) var modelStatus = "Not loaded"
+    @Published private(set) var level: Float = 0
+    @Published private(set) var lastText = ""
+    @Published private(set) var lastError: String?
+    @Published var showReturnHint = false
+    @Published private(set) var history: [String] = UserDefaults.standard.stringArray(forKey: "history") ?? []
+
+    @Published var modelName = UserDefaults.standard.string(forKey: "model") ?? "openai_whisper-base.en" {
+        didSet { UserDefaults.standard.set(modelName, forKey: "model"); loadModel() }
+    }
+    @Published var language = UserDefaults.standard.string(forKey: "language") ?? "en" {
+        didSet { UserDefaults.standard.set(language, forKey: "language") }
+    }
+    /// Minutes the background session stays alive after the last dictation (0 = until you stop it).
+    @Published var sessionMinutes = UserDefaults.standard.object(forKey: "sessionMinutes") as? Int ?? 15 {
+        didSet { UserDefaults.standard.set(sessionMinutes, forKey: "sessionMinutes"); resetIdleTimer() }
+    }
+
+    private let recorder = AudioRecorder()
+    private var whisper: WhisperKit?
+    private var loadedModel = ""
+    private var loadingModel = ""
+    private var idleTimer: Timer?
+    private var maxTimer: Timer?
+    private let maxSeconds: TimeInterval = 300
+
+    private init() {
+        recorder.onLevel = { [weak self] value in
+            Task { @MainActor in self?.level = value }
+        }
+        recorder.onStoppedUnexpectedly = { [weak self] in self?.endSession() }
+
+        let darwin = DarwinObserver.shared
+        darwin.observe(DictateIPC.start) { [weak self] in self?.startRecording() }
+        darwin.observe(DictateIPC.stop) { [weak self] in self?.stopRecording() }
+        darwin.observe(DictateIPC.cancel) { [weak self] in self?.cancelRecording() }
+        darwin.observe(DictateIPC.ping) { [weak self] in
+            if self?.sessionActive == true { DictateIPC.post(DictateIPC.pong) }
+        }
+
+        // Phone calls / Siri interrupt the mic: the system stops our engine.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
+                                               object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            MainActor.assumeIsolated { self?.endSession() }
+        }
+
+        publish()
+        loadModel()
+    }
+
+    // MARK: Model
+
+    func loadModel() {
+        let name = modelName
+        guard loadedModel != name, loadingModel != name else { return }
+        loadingModel = name
+        modelReady = false
+        modelStatus = "Downloading & optimizing model… first time takes 1–5 min. Keep the app open."
+        Task {
+            do {
+                // CPU + Neural Engine only: iOS forbids GPU work while the app is in the background.
+                let compute = ModelComputeOptions(melCompute: .cpuOnly,
+                                                  audioEncoderCompute: .cpuAndNeuralEngine,
+                                                  textDecoderCompute: .cpuAndNeuralEngine,
+                                                  prefillCompute: .cpuOnly)
+                let kit = try await WhisperKit(WhisperKitConfig(model: name, computeOptions: compute, prewarm: true))
+                defer { if self.loadingModel == name { self.loadingModel = "" } }
+                guard name == self.modelName else { return } // user switched model meanwhile
+                self.whisper = kit
+                self.loadedModel = name
+                self.modelReady = true
+                self.modelStatus = "Ready · works offline"
+            } catch {
+                if self.loadingModel == name { self.loadingModel = "" }
+                self.modelStatus = "Model failed to load: \(error.localizedDescription). Check internet and retry."
+            }
+        }
+    }
+
+    // MARK: Session (keeps the app alive in the background so the keyboard can use it)
+
+    func startSession() throws {
+        try recorder.start()
+        sessionActive = true
+        resetIdleTimer()
+        publish()
+    }
+
+    func endSession() {
+        if phase == .recording { _ = recorder.endCapture() }
+        recorder.stop()
+        sessionActive = false
+        phase = .idle
+        level = 0
+        idleTimer?.invalidate()
+        maxTimer?.invalidate()
+        publish()
+    }
+
+    private func resetIdleTimer() {
+        idleTimer?.invalidate()
+        guard sessionActive, sessionMinutes > 0 else { return }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(sessionMinutes * 60), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.phase == .idle { self?.endSession() }
+            }
+        }
+    }
+
+    // MARK: Recording
+
+    func toggleRecording() {
+        phase == .recording ? stopRecording() : startRecording()
+    }
+
+    func startRecording() {
+        guard phase == .idle else { return }
+        do {
+            // Starting the mic only works while the app is in the foreground; afterwards the
+            // running session lets the keyboard start/stop recordings from any app.
+            if !recorder.isRunning { try startSession() }
+        } catch {
+            finish(text: "", error: "Microphone unavailable: \(error.localizedDescription)")
+            return
+        }
+        recorder.beginCapture()
+        phase = .recording
+        lastError = nil
+        idleTimer?.invalidate()
+        maxTimer?.invalidate()
+        maxTimer = Timer.scheduledTimer(withTimeInterval: maxSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopRecording() }
+        }
+        publish()
+    }
+
+    func stopRecording() {
+        guard phase == .recording else { return }
+        maxTimer?.invalidate()
+        let audio = recorder.endCapture()
+        phase = .transcribing
+        level = 0
+        publish()
+        Task { await transcribe(audio) }
+    }
+
+    func cancelRecording() {
+        guard phase == .recording else { return }
+        maxTimer?.invalidate()
+        _ = recorder.endCapture()
+        phase = .idle
+        resetIdleTimer()
+        publish()
+    }
+
+    private func transcribe(_ audio: [Float]) async {
+        guard audio.count > 16_000 / 2 else { return finish(text: "", error: "Too short. Hold on a bit longer.") }
+        guard let whisper, modelReady else { return finish(text: "", error: "Model is still loading. Open Dictate and wait for Ready.") }
+        do {
+            let lang = modelName.hasSuffix(".en") ? "en" : language
+            let options = DecodingOptions(task: .transcribe, language: lang, temperature: 0,
+                                          skipSpecialTokens: true, withoutTimestamps: true)
+            let results = try await whisper.transcribe(audioArray: audio, decodeOptions: options)
+            let text = Self.clean(results.map(\.text).joined(separator: " "))
+            finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
+        } catch {
+            finish(text: "", error: error.localizedDescription)
+        }
+    }
+
+    /// Whisper sometimes outputs tags like [BLANK_AUDIO] or (music) on silence.
+    static func clean(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\[[^\]]*\]|\((music|silence|noise|inaudible)\)"#, with: "",
+                               options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func finish(text: String, error: String?) {
+        phase = .idle
+        lastError = error
+        if !text.isEmpty {
+            lastText = text
+            history.insert(text, at: 0)
+            history = Array(history.prefix(50))
+            UserDefaults.standard.set(history, forKey: "history")
+        }
+        resetIdleTimer()
+        publish(newResult: text, error: error)
+    }
+
+    // MARK: Hand-off to the keyboard
+
+    private func publish(newResult: String? = nil, error: String? = nil) {
+        var payload = SharedStore.read() ?? SharedPayload()
+        payload.phase = phase.rawValue
+        payload.sessionActive = sessionActive
+        payload.updatedAt = Date().timeIntervalSince1970
+        if let newResult {
+            payload.resultId = UUID().uuidString
+            payload.text = newResult
+            payload.error = error
+        }
+        SharedStore.write(payload)
+        DictateIPC.post(newResult != nil ? DictateIPC.result : DictateIPC.state)
+    }
+
+    // MARK: Deep link from the keyboard: dictate://start
+
+    func handle(url: URL) {
+        guard url.scheme == DictateIPC.urlScheme else { return }
+        if url.host == "start" {
+            startRecording()
+            showReturnHint = true
+        }
+    }
+
+    func clearHistory() {
+        history = []
+        UserDefaults.standard.removeObject(forKey: "history")
+    }
+}
