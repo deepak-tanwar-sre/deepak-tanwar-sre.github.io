@@ -85,6 +85,9 @@ struct ContentView: View {
                                  destination: URL(string: "https://aistudio.google.com/apikey")!)
                                 .font(.footnote)
                         }
+                        if engine.cloudProvider == "groq" {
+                            Toggle("AI cleanup (fix words, Hinglish, punctuation)", isOn: $engine.aiCleanup)
+                        }
                         Button("Test connection") { engine.testCloud() }
                         if !engine.testResult.isEmpty {
                             Text(engine.testResult).font(.footnote)

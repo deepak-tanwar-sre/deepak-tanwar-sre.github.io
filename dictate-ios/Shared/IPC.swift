@@ -50,6 +50,25 @@ enum SharedStore {
         guard let data = board?.data(forPasteboardType: type) else { return nil }
         return try? JSONDecoder().decode(SharedPayload.self, from: data)
     }
+
+    /// True if the app wrote its heartbeat recently, i.e. it's running in the background right now.
+    static func appIsAlive(maxAge: TimeInterval = 6) -> Bool {
+        guard let p = read(), p.sessionActive else { return false }
+        return Date().timeIntervalSince1970 - p.updatedAt < maxAge
+    }
+
+    // Text before the cursor, sent by the keyboard so the AI cleanup understands the conversation.
+    // Separate pasteboard: writing to a pasteboard replaces everything on it.
+    private static var contextBoard: UIPasteboard? {
+        UIPasteboard(name: UIPasteboard.Name("com.dictate.context"), create: true)
+    }
+    static func writeContext(_ text: String) {
+        contextBoard?.setData(Data(String(text.suffix(400)).utf8), forPasteboardType: "public.utf8-plain-text")
+    }
+    static func readContext() -> String {
+        guard let d = contextBoard?.data(forPasteboardType: "public.utf8-plain-text") else { return "" }
+        return String(decoding: d, as: UTF8.self)
+    }
 }
 
 /// Swift-friendly wrapper around Darwin notification observers (handlers run on the main thread).

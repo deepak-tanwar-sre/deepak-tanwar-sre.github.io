@@ -62,6 +62,11 @@ final class DictationEngine: ObservableObject {
     @Published var groqKey = KeychainStore.load(account: "groq") {
         didSet { KeychainStore.save(groqKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "groq"); applyEngine() }
     }
+    /// AI cleanup after transcription (fix misheard words, fillers, punctuation, Hinglish style).
+    @Published var aiCleanup = UserDefaults.standard.object(forKey: "aiCleanup") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(aiCleanup, forKey: "aiCleanup") }
+    }
+    private var heartbeatTimer: Timer?
     private var geminiKey: String { apiKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var groqKeyTrimmed: String { groqKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// Minutes the background session stays alive after the last dictation (0 = until you stop it).
@@ -95,7 +100,9 @@ final class DictationEngine: ObservableObject {
         darwin.observe(DictateIPC.stop) { [weak self] in self?.stopRecording() }
         darwin.observe(DictateIPC.cancel) { [weak self] in self?.cancelRecording() }
         darwin.observe(DictateIPC.ping) { [weak self] in
-            if self?.sessionActive == true { DictateIPC.post(DictateIPC.pong) }
+            guard let self else { return }
+            self.addLog(self.sessionActive ? "Keyboard ping → answered" : "Keyboard ping → no session")
+            if self.sessionActive { DictateIPC.post(DictateIPC.pong) }
         }
 
         // Calls, Siri or another app's recording interrupt the mic. Pause, then resume when it ends
@@ -203,11 +210,24 @@ final class DictationEngine: ObservableObject {
         try recorder.start()
         sessionActive = true
         addLog("Session started")
+        // Heartbeat: the keyboard checks this timestamp to know the app is still running.
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.heartbeat() }
+        }
         resetIdleTimer()
         publish()
     }
 
+    private func heartbeat() {
+        guard sessionActive, var p = SharedStore.read() else { return }
+        p.sessionActive = true
+        p.updatedAt = Date().timeIntervalSince1970
+        SharedStore.write(p)
+    }
+
     func endSession() {
+        heartbeatTimer?.invalidate()
         if sessionActive { addLog("Session ended") }
         if phase == .recording { _ = recorder.endCapture() }
         recorder.stop()
@@ -389,7 +409,18 @@ final class DictationEngine: ObservableObject {
         if !words.isEmpty { prompt += " \(words)." }
         let text = try await GroqTranscriber.transcribe(clip, language: lang, prompt: prompt, apiKey: groqKeyTrimmed)
         addLog("Groq: \(GroqTranscriber.lastInfo)")
-        guard hinglish, !geminiKey.isEmpty, !text.isEmpty else { return text }
+        guard !text.isEmpty else { return text }
+        if aiCleanup {
+            do {
+                let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
+                                                                context: SharedStore.readContext(), apiKey: groqKeyTrimmed)
+                addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
+                if !cleaned.isEmpty { return cleaned }
+            } catch {
+                addLog("AI cleanup failed, using raw text: \(error.localizedDescription)")
+            }
+        }
+        guard hinglish, !geminiKey.isEmpty else { return text }
         let started = Date()
         do {
             let roman = try await CloudTranscriber.romanizeHinglish(text, model: cloudModel, apiKey: geminiKey)
@@ -409,7 +440,12 @@ final class DictationEngine: ObservableObject {
             do {
                 if cloudProvider == "groq" {
                     let secs = try await GroqTranscriber.testConnection(apiKey: groqKeyTrimmed)
-                    testResult = String(format: "✅ Groq connected in %.1fs. Key works.", secs)
+                    GroqTranscriber.chatModel = ""   // re-pick the best available AI model
+                    let ids = try await GroqTranscriber.availableModels(apiKey: groqKeyTrimmed)
+                    let ai = GroqTranscriber.pickChatModel(from: ids) ?? "none"
+                    GroqTranscriber.chatModel = ai == "none" ? "" : ai
+                    UserDefaults.standard.set(GroqTranscriber.chatModel, forKey: "groqChatModel")
+                    testResult = String(format: "✅ Groq connected in %.1fs. AI cleanup model: %@", secs, ai)
                 } else {
                     let secs = try await CloudTranscriber.testConnection(model: cloudModel, apiKey: geminiKey)
                     testResult = String(format: "✅ Connected in %.1fs. Key and model work. (%@)", secs, CloudTranscriber.lastInfo)

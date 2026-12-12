@@ -60,6 +60,7 @@ final class KeyboardViewController: UIInputViewController {
         pingWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.appAlive, self.state != .needsFullAccess else { return }
+            if SharedStore.appIsAlive() { self.appDidAnswer(); return }   // heartbeat says it's running
             self.state = .needsApp
         }
         pingWork = work
@@ -125,15 +126,19 @@ final class KeyboardViewController: UIInputViewController {
             DictateIPC.post(DictateIPC.ping)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self else { return }
-                if self.appAlive {
+                if self.appAlive || SharedStore.appIsAlive() {
+                    self.appAlive = true
+                    SharedStore.writeContext(self.textDocumentProxy.documentContextBeforeInput ?? "")
                     DictateIPC.post(DictateIPC.start)
                     self.state = .recording
                 } else {
+                    SharedStore.writeContext(self.textDocumentProxy.documentContextBeforeInput ?? "")
                     self.openApp()   // session ended: app opens and starts listening, then come back
                 }
             }
         case .ready:
             awaitingResult = true
+            SharedStore.writeContext(textDocumentProxy.documentContextBeforeInput ?? "")
             DictateIPC.post(DictateIPC.start)
             state = .recording
         case .recording:
@@ -259,7 +264,9 @@ final class KeyboardViewController: UIInputViewController {
             statusLabel.text = "Turn on Allow Full Access for Dictate in Settings → Keyboards"
             c.baseBackgroundColor = .systemGray; symbol = "mic.slash.fill"
         case .needsApp:
-            statusLabel.text = "Tap the mic to start (opens Dictate once, then come back here)"
+            statusLabel.text = SharedStore.read()?.sessionActive == true
+                ? "iOS paused the Dictate app. Tap to reopen it once, then come back"
+                : "Tap to start a session (opens Dictate once, then come back here)"
             c.baseBackgroundColor = .systemIndigo; symbol = "mic.fill"
         case .ready:
             statusLabel.text = "Tap to dictate"
