@@ -51,7 +51,7 @@ final class DictationEngine: ObservableObject {
     @Published var apiKey = KeychainStore.load(account: "gemini") {
         didSet { KeychainStore.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "gemini"); applyEngine() }
     }
-    @Published var cloudModel = UserDefaults.standard.string(forKey: "cloudModel") ?? "gemini-flash-latest" {
+    @Published var cloudModel = UserDefaults.standard.string(forKey: "cloudModel") ?? CloudTranscriber.defaultModel {
         didSet { UserDefaults.standard.set(cloudModel, forKey: "cloudModel") }
     }
     var isCloud: Bool { engineMode == "cloud" }
@@ -262,6 +262,9 @@ final class DictationEngine: ObservableObject {
     private func transcribe(_ audio: [Float]) async {
         guard audio.count > 16_000 / 2 else { return finish(text: "", error: "Too short. Hold on a bit longer.") }
         if isCloud {
+            // Ask iOS for extra time so the request finishes even if the app is about to be suspended.
+            let bg = UIApplication.shared.beginBackgroundTask(withName: "transcribe")
+            defer { UIApplication.shared.endBackgroundTask(bg) }
             do {
                 let started = Date()
                 let raw = try await CloudTranscriber.transcribe(audio, language: language, customWords: customWords,
@@ -270,8 +273,9 @@ final class DictationEngine: ObservableObject {
                 addLog(String(format: "Cloud transcript in %.1fs", Date().timeIntervalSince(started)))
                 finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
             } catch {
-                addLog("Cloud failed: \(error.localizedDescription)")
-                finish(text: "", error: error.localizedDescription)
+                let detail = (error as? URLError).map { "network error \($0.code.rawValue)" } ?? "api"
+                addLog("Cloud failed (\(detail)): \(error.localizedDescription)")
+                finish(text: "", error: Self.friendly(error))
             }
             return
         }
@@ -302,6 +306,43 @@ final class DictationEngine: ObservableObject {
             finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
         } catch {
             finish(text: "", error: error.localizedDescription)
+        }
+    }
+
+    /// Plain-language error messages for the most common cloud problems.
+    static func friendly(_ error: Error) -> String {
+        if let u = error as? URLError {
+            switch u.code {
+            case .timedOut: return "Google didn't answer in time. Check internet (try Wi-Fi), then tap Test connection."
+            case .notConnectedToInternet, .networkConnectionLost: return "No internet connection."
+            default: return "Network problem: \(u.localizedDescription)"
+            }
+        }
+        if case CloudTranscriber.CloudError.http(let code, let msg) = error {
+            switch code {
+            case 400 where msg.localizedCaseInsensitiveContains("API key"), 401, 403:
+                return "API key rejected. Copy it again from aistudio.google.com/apikey."
+            case 404: return "Model not found. Pick another Cloud model."
+            case 429: return "Free limit reached for now. Wait a minute and try again."
+            default: break
+            }
+        }
+        return error.localizedDescription
+    }
+
+    @Published private(set) var testResult = ""
+
+    func testCloud() {
+        testResult = "Testing…"
+        Task {
+            do {
+                let secs = try await CloudTranscriber.testConnection(
+                    model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                testResult = String(format: "✅ Connected in %.1fs. Key and model work.", secs)
+            } catch {
+                testResult = "❌ " + Self.friendly(error)
+            }
+            addLog("Test connection: \(testResult)")
         }
     }
 

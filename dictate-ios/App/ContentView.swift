@@ -64,6 +64,13 @@ struct ContentView: View {
                         SecureField("Paste Gemini API key", text: $engine.apiKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                        Picker("Cloud model", selection: $engine.cloudModel) {
+                            ForEach(CloudTranscriber.models, id: \.id) { Text($0.label).tag($0.id) }
+                        }
+                        Button("Test connection") { engine.testCloud() }
+                        if !engine.testResult.isEmpty {
+                            Text(engine.testResult).font(.footnote)
+                        }
                         Link("Get a free key → aistudio.google.com/apikey",
                              destination: URL(string: "https://aistudio.google.com/apikey")!)
                             .font(.footnote)

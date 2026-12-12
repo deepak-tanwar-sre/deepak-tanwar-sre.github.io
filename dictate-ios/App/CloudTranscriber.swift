@@ -17,31 +17,63 @@ enum CloudTranscriber {
         }
     }
 
+    static let defaultModel = "gemini-flash-lite-latest"   // fastest; no slow "thinking" step
+    static let models: [(id: String, label: String)] = [
+        ("gemini-flash-lite-latest", "Flash-Lite · fastest (recommended)"),
+        ("gemini-flash-latest", "Flash · more accurate, slower"),
+    ]
+
+    /// Dedicated session: sensible timeouts, works on mobile data and in Low Data Mode.
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 25      // max wait for the server to start answering
+        c.timeoutIntervalForResource = 60     // max for the whole request
+        c.waitsForConnectivity = false        // fail fast with a clear error when offline
+        c.allowsExpensiveNetworkAccess = true
+        c.allowsConstrainedNetworkAccess = true
+        return URLSession(configuration: c)
+    }()
+
     static func transcribe(_ samples: [Float], language: String, customWords: String,
                            model: String, apiKey: String) async throws -> String {
+        let parts: [[String: Any]] = [
+            ["inline_data": ["mime_type": "audio/wav", "data": wav(samples).base64EncodedString()]],
+            ["text": instruction(language: language, customWords: customWords)],
+        ]
+        do {
+            return try await generate(parts: parts, model: model, apiKey: apiKey)
+        } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+            // One retry on a flaky connection, with the fastest model.
+            return try await generate(parts: parts, model: defaultModel, apiKey: apiKey)
+        }
+    }
+
+    /// Tiny text-only request to check the key, model and network. Returns seconds taken.
+    static func testConnection(model: String, apiKey: String) async throws -> Double {
+        let start = Date()
+        _ = try await generate(parts: [["text": "Reply with the single word OK."]], model: model, apiKey: apiKey)
+        return Date().timeIntervalSince(start)
+    }
+
+    private static func generate(parts: [[String: Any]], model: String, apiKey: String) async throws -> String {
         guard !apiKey.isEmpty else { throw CloudError.noKey }
-        let modelId = model.trimmingCharacters(in: .whitespaces).isEmpty ? "gemini-flash-latest" : model
+        let trimmed = model.trimmingCharacters(in: .whitespaces)
+        let modelId = trimmed.isEmpty ? defaultModel : trimmed
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(modelId):generateContent") else {
             throw CloudError.http(0, "Invalid model name")
         }
 
         let body: [String: Any] = [
-            "contents": [[
-                "parts": [
-                    ["inline_data": ["mime_type": "audio/wav", "data": wav(samples).base64EncodedString()]],
-                    ["text": instruction(language: language, customWords: customWords)],
-                ],
-            ]],
+            "contents": [["parts": parts]],
             "generationConfig": ["temperature": 0],
         ]
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")   // header, never in the URL
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard status == 200 else {
