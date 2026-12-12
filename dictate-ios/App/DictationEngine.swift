@@ -16,8 +16,8 @@ final class DictationEngine: ObservableObject {
         ("openai_whisper-tiny.en", "Tiny · English · fastest"),
         ("openai_whisper-base.en", "Base · English · recommended"),
         ("openai_whisper-small.en", "Small · English · most accurate"),
-        ("openai_whisper-base", "Base · Multilingual (Hindi…)"),
-        ("openai_whisper-small", "Small · Multilingual"),
+        ("openai_whisper-base", "Base · Multilingual · fast, weak Hindi"),
+        ("openai_whisper-small", "Small · Multilingual · best for Hindi/Hinglish"),
     ]
 
     @Published private(set) var phase: Phase = .idle
@@ -33,9 +33,16 @@ final class DictationEngine: ObservableObject {
     @Published var modelName = UserDefaults.standard.string(forKey: "model") ?? "openai_whisper-base.en" {
         didSet { UserDefaults.standard.set(modelName, forKey: "model"); loadModel() }
     }
+    /// "hinglish" = Hindi/English mix written in Roman letters ("Mera naam kya hai").
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "en" {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
+    /// Names and words Whisper should spell your way (e.g. "Deepak, Tanwar, Gurgaon").
+    @Published var customWords = UserDefaults.standard.string(forKey: "customWords") ?? "" {
+        didSet { UserDefaults.standard.set(customWords, forKey: "customWords") }
+    }
+    /// Recent session events, shown under Diagnostics so problems can be reported.
+    @Published private(set) var log: [String] = []
     /// Minutes the background session stays alive after the last dictation (0 = until you stop it).
     @Published var sessionMinutes = UserDefaults.standard.object(forKey: "sessionMinutes") as? Int ?? 15 {
         didSet { UserDefaults.standard.set(sessionMinutes, forKey: "sessionMinutes"); resetIdleTimer() }
@@ -53,26 +60,67 @@ final class DictationEngine: ObservableObject {
         recorder.onLevel = { [weak self] value in
             Task { @MainActor in self?.level = value }
         }
-        recorder.onStoppedUnexpectedly = { [weak self] in self?.endSession() }
+        recorder.onStoppedUnexpectedly = { [weak self] in
+            self?.addLog("Mic could not restart: session ended")
+            self?.endSession()
+        }
+        recorder.onLog = { [weak self] in self?.addLog($0) }
 
         let darwin = DarwinObserver.shared
-        darwin.observe(DictateIPC.start) { [weak self] in self?.startRecording() }
+        darwin.observe(DictateIPC.start) { [weak self] in
+            self?.addLog("Keyboard: start")
+            self?.startRecording()
+        }
         darwin.observe(DictateIPC.stop) { [weak self] in self?.stopRecording() }
         darwin.observe(DictateIPC.cancel) { [weak self] in self?.cancelRecording() }
         darwin.observe(DictateIPC.ping) { [weak self] in
             if self?.sessionActive == true { DictateIPC.post(DictateIPC.pong) }
         }
 
-        // Phone calls / Siri interrupt the mic: the system stops our engine.
-        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
-                                               object: nil, queue: .main) { [weak self] note in
+        // Calls, Siri or another app's recording interrupt the mic. Pause, then resume when it ends
+        // (instead of ending the session, which would force the keyboard to reopen the app).
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-            MainActor.assumeIsolated { self?.endSession() }
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            MainActor.assumeIsolated { self?.handleInterruption(type) }
+        }
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.addLog("iOS audio services reset: restarting mic")
+                self?.recorder.restart()
+            }
+        }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.addLog(self.sessionActive ? "App in background · mic session alive" : "App in background · no session")
+            }
         }
 
         publish()
         loadModel()
+    }
+
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
+        guard sessionActive else { return }
+        if type == .began {
+            addLog("Mic interrupted (call/Siri/another app)")
+            if phase == .recording {
+                maxTimer?.invalidate()
+                _ = recorder.endCapture()
+                finish(text: "", error: "Recording was interrupted. Try again.")
+            }
+        } else {
+            addLog("Interruption ended: resuming mic")
+            recorder.restart()
+        }
+    }
+
+    func addLog(_ line: String) {
+        let time = Date().formatted(date: .omitted, time: .standard)
+        log.insert("\(time)  \(line)", at: 0)
+        if log.count > 40 { log.removeLast(log.count - 40) }
     }
 
     // MARK: Model
@@ -109,11 +157,13 @@ final class DictationEngine: ObservableObject {
     func startSession() throws {
         try recorder.start()
         sessionActive = true
+        addLog("Session started")
         resetIdleTimer()
         publish()
     }
 
     func endSession() {
+        if sessionActive { addLog("Session ended") }
         if phase == .recording { _ = recorder.endCapture() }
         recorder.stop()
         sessionActive = false
@@ -184,9 +234,21 @@ final class DictationEngine: ObservableObject {
         guard audio.count > 16_000 / 2 else { return finish(text: "", error: "Too short. Hold on a bit longer.") }
         guard let whisper, modelReady else { return finish(text: "", error: "Model is still loading. Open Dictate and wait for Ready.") }
         do {
-            let lang = modelName.hasSuffix(".en") ? "en" : language
-            let options = DecodingOptions(task: .transcribe, language: lang, temperature: 0,
+            let english = modelName.hasSuffix(".en")
+            let hinglish = !english && language == "hinglish"
+            let lang = english ? "en" : (hinglish ? "hi" : language)
+            var options = DecodingOptions(task: .transcribe, language: lang, temperature: 0,
                                           skipSpecialTokens: true, withoutTimestamps: true)
+            // A prompt steers Whisper's spelling and script: Roman-letter Hinglish examples make it
+            // write "Mera naam kya hai" instead of Devanagari or an English translation.
+            var prompt = hinglish ? Self.hinglishPrompt : ""
+            let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty { prompt += " \(words)." }
+            if !prompt.isEmpty, let tokenizer = whisper.tokenizer {
+                options.promptTokens = tokenizer.encode(text: " " + prompt.trimmingCharacters(in: .whitespaces))
+                    .filter { $0 < tokenizer.specialTokens.specialTokenBegin }
+                options.usePrefillPrompt = true
+            }
             let results = try await whisper.transcribe(audioArray: audio, decodeOptions: options)
             let text = Self.clean(results.map(\.text).joined(separator: " "))
             finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
@@ -194,6 +256,10 @@ final class DictationEngine: ObservableObject {
             finish(text: "", error: error.localizedDescription)
         }
     }
+
+    static let hinglishPrompt =
+        "Haan bhai, main theek hoon. Aap kaise ho? Mera naam Deepak hai. Mujhe nahi pata kya hua. " +
+        "Kal office mein meeting hai, toh please time pe aa jana. Okay, chalo baad mein baat karte hain."
 
     /// Whisper sometimes outputs tags like [BLANK_AUDIO] or (music) on silence.
     static func clean(_ s: String) -> String {

@@ -59,9 +59,23 @@ struct ContentView: View {
                     }
                     if !engine.modelName.hasSuffix(".en") {
                         Picker("Language", selection: $engine.language) {
-                            Text("English").tag("en"); Text("Hindi").tag("hi"); Text("Punjabi").tag("pa")
-                            Text("Urdu").tag("ur"); Text("Spanish").tag("es"); Text("French").tag("fr")
+                            Text("Hinglish (Roman: \"Mera naam…\")").tag("hinglish")
+                            Text("Hindi (हिंदी)").tag("hi"); Text("English").tag("en")
+                            Text("Punjabi").tag("pa"); Text("Urdu").tag("ur")
+                            Text("Spanish").tag("es"); Text("French").tag("fr")
                         }
+                        if engine.modelName == "openai_whisper-base" && ["hinglish", "hi"].contains(engine.language) {
+                            Button("Tip: switch to Small for much better Hindi/Hinglish") {
+                                engine.modelName = "openai_whisper-small"
+                            }
+                            .font(.footnote)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("Custom words (names, places…)", text: $engine.customWords)
+                            .textInputAutocapitalization(.never)
+                        Text("e.g. Deepak, Tanwar, Gurgaon. Helps Whisper spell them your way.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Label(engine.modelStatus, systemImage: engine.modelReady ? "checkmark.circle.fill" : "arrow.down.circle")
                         .font(.footnote)
@@ -77,6 +91,17 @@ struct ContentView: View {
                     }
                 }
                 .font(.callout)
+
+                Section {
+                    DisclosureGroup("Diagnostics") {
+                        if engine.log.isEmpty {
+                            Text("No events yet.").foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(engine.log.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.caption.monospaced())
+                        }
+                    }
+                }
 
                 if !engine.history.isEmpty {
                     Section("History") {

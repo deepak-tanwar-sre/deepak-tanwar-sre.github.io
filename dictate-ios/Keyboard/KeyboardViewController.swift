@@ -63,7 +63,11 @@ final class KeyboardViewController: UIInputViewController {
             self.state = .needsApp
         }
         pingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+        // Ping twice: the first Darwin notification can be missed while the app is waking up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            if self?.appAlive == false { DictateIPC.post(DictateIPC.ping) }
+        }
     }
 
     private func appDidAnswer() {
@@ -116,7 +120,18 @@ final class KeyboardViewController: UIInputViewController {
             flash("Settings → Keyboards → Dictate → Allow Full Access")
         case .needsApp:
             awaitingResult = true
-            openApp()   // app opens, starts listening; swipe/tap back to this app and speak
+            // Last check before switching apps: if the session is alive, record right here.
+            statusLabel.text = "Connecting…"
+            DictateIPC.post(DictateIPC.ping)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                if self.appAlive {
+                    DictateIPC.post(DictateIPC.start)
+                    self.state = .recording
+                } else {
+                    self.openApp()   // session ended: app opens and starts listening, then come back
+                }
+            }
         case .ready:
             awaitingResult = true
             DictateIPC.post(DictateIPC.start)

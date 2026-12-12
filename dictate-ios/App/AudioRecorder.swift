@@ -23,25 +23,34 @@ final class AudioRecorder {
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
                                        channels: 1, interleaved: false)!
 
+    /// Human-readable events for the in-app diagnostics log (called on the main thread).
+    var onLog: ((String) -> Void)?
+
     init() {
-        // Plugging in headphones / AirPods changes the input format and stops the engine: restart it.
+        // Another app (e.g. WhatsApp) or a headphone change can reconfigure the audio hardware, which
+        // stops our engine. Rebuild the tap and restart, with retries, instead of ending the session.
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                                                object: engine, queue: .main) { [weak self] _ in
             guard let self, self.isRunning else { return }
-            self.isRunning = false
-            self.engine.inputNode.removeTap(onBus: 0)
-            do { try self.start() } catch { self.onStoppedUnexpectedly?() }
+            self.onLog?("Audio route/config changed: restarting mic")
+            self.restart()
         }
     }
 
     func start() throws {
         guard !isRunning else { return }
         let session = AVAudioSession.sharedInstance()
+        // mixWithOthers: other apps' audio (WhatsApp sounds, music) won't interrupt our session.
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
+        try startEngine()
+        isRunning = true
+    }
 
+    private func startEngine() throws {
         let input = engine.inputNode
+        input.removeTap(onBus: 0)
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, let converter = AVAudioConverter(from: format, to: target) else {
             throw RecorderError.noInput
@@ -51,7 +60,28 @@ final class AudioRecorder {
         }
         engine.prepare()
         try engine.start()
-        isRunning = true
+    }
+
+    /// Restart after an interruption or hardware change. Retries with back-off; works in the
+    /// background as long as our audio session is still active.
+    func restart(attempt: Int = 0) {
+        let delays: [TimeInterval] = [0.0, 0.4, 1.0, 2.5]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delays[min(attempt, delays.count - 1)]) { [weak self] in
+            guard let self, self.isRunning else { return }
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+                if self.engine.isRunning { self.engine.stop() }
+                try self.startEngine()
+                self.onLog?("Mic restarted ✓")
+            } catch {
+                self.onLog?("Mic restart failed (try \(attempt + 1)): \(error.localizedDescription)")
+                if attempt + 1 < delays.count {
+                    self.restart(attempt: attempt + 1)
+                } else {
+                    self.onStoppedUnexpectedly?()
+                }
+            }
+        }
     }
 
     func stop() {
