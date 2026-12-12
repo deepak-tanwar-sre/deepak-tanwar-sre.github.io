@@ -377,3 +377,81 @@ enum GroqTranscriber {
         return Date().timeIntervalSince(started)
     }
 }
+
+/// Sarvam AI (sarvam.ai): speech-to-text built for Indian languages and code-mixed speech.
+/// `translit` mode returns Roman-script Hinglish directly ("mera naam kya hai"), which general
+/// models like Whisper don't do. Key: dashboard.sarvam.ai (new accounts get starter credits).
+enum SarvamTranscriber {
+    nonisolated(unsafe) static var lastInfo = ""
+    /// Model/mode combinations to try, best first (Sarvam renames models over time).
+    private static let models = ["saaras:v3", "saaras:v4"]
+    nonisolated(unsafe) private static var workingModel = ""
+
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForResource = 60
+        return URLSession(configuration: c)
+    }()
+
+    /// language: "hinglish" (Roman script), "hi" (Devanagari), "en", or another code.
+    static func transcribe(_ samples: [Float], language: String, apiKey: String) async throws -> String {
+        guard !apiKey.isEmpty else { throw CloudTranscriber.CloudError.noKey }
+        let (mode, code): (String, String)
+        switch language {
+        case "hinglish": (mode, code) = ("translit", "hi-IN")
+        case "hi": (mode, code) = ("transcribe", "hi-IN")
+        case "en": (mode, code) = ("transcribe", "en-IN")
+        case "pa": (mode, code) = ("transcribe", "pa-IN")
+        default: (mode, code) = ("transcribe", "unknown")
+        }
+        let audio = CloudTranscriber.wav(samples)
+        let candidates = workingModel.isEmpty ? models : [workingModel] + models.filter { $0 != workingModel }
+        var lastError: Error = CloudTranscriber.CloudError.http(0, "No Sarvam model available")
+        for model in candidates {
+            do {
+                let text = try await send(audio: audio, model: model, mode: mode, languageCode: code, apiKey: apiKey)
+                workingModel = model
+                return text
+            } catch CloudTranscriber.CloudError.http(let status, let message) where status == 400 || status == 404 || status == 422 {
+                // Model renamed or doesn't support this mode: try the next one.
+                if status == 400, message.localizedCaseInsensitiveContains("key") { throw CloudTranscriber.CloudError.http(status, message) }
+                lastError = CloudTranscriber.CloudError.http(status, message)
+            }
+        }
+        throw lastError
+    }
+
+    private static func send(audio: Data, model: String, mode: String, languageCode: String, apiKey: String) async throws -> String {
+        let boundary = "dictate-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("model", model)
+        field("mode", mode)
+        field("language_code", languageCode)
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        body.append(audio)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var request = URLRequest(url: URL(string: "https://api.sarvam.ai/speech-to-text")!)
+        request.httpMethod = "POST"
+        request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+
+        let started = Date()
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200 else {
+            let err = json?["error"]
+            let message = (err as? [String: Any])?["message"] as? String ?? err as? String
+                ?? json?["message"] as? String ?? String(data: data, encoding: .utf8) ?? "HTTP \(status)"
+            throw CloudTranscriber.CloudError.http(status, String(message.prefix(200)))
+        }
+        lastInfo = String(format: "sarvam %@ · %@ · %.1fs", model, mode, Date().timeIntervalSince(started))
+        return (json?["transcript"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

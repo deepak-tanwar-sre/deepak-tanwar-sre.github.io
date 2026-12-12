@@ -62,21 +62,33 @@ struct ContentView: View {
 
                     if engine.isCloud {
                         Picker("Cloud service", selection: $engine.cloudProvider) {
-                            Text("Groq · fastest, best Hindi (recommended)").tag("groq")
+                            Text("Sarvam · made for Hinglish (recommended)").tag("sarvam")
+                            Text("Groq · fastest Whisper").tag("groq")
                             Text("Gemini · slower on free tier").tag("gemini")
                         }
-                        if engine.cloudProvider == "groq" {
-                            SecureField("Paste Groq API key", text: $engine.groqKey)
+                        if engine.cloudProvider == "sarvam" {
+                            SecureField("Paste Sarvam API key", text: $engine.sarvamKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Link("Get a Sarvam key → dashboard.sarvam.ai",
+                                 destination: URL(string: "https://dashboard.sarvam.ai")!)
+                                .font(.footnote)
+                        }
+                        if engine.cloudProvider != "gemini" {
+                            SecureField(engine.cloudProvider == "groq" ? "Paste Groq API key" : "Groq key (optional, for AI cleanup)",
+                                        text: $engine.groqKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             Link("Get a free Groq key → console.groq.com/keys",
                                  destination: URL(string: "https://console.groq.com/keys")!)
                                 .font(.footnote)
                         }
-                        SecureField(engine.cloudProvider == "groq" ? "Gemini key (optional, for Roman Hinglish)" : "Paste Gemini API key",
-                                    text: $engine.apiKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        if engine.cloudProvider != "sarvam" {
+                            SecureField(engine.cloudProvider == "groq" ? "Gemini key (optional, for Roman Hinglish)" : "Paste Gemini API key",
+                                        text: $engine.apiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
                         if engine.cloudProvider == "gemini" {
                             Picker("Gemini model", selection: $engine.cloudModel) {
                                 ForEach(CloudTranscriber.models, id: \.id) { Text($0.label).tag($0.id) }
@@ -85,7 +97,7 @@ struct ContentView: View {
                                  destination: URL(string: "https://aistudio.google.com/apikey")!)
                                 .font(.footnote)
                         }
-                        if engine.cloudProvider == "groq" {
+                        if engine.cloudProvider != "gemini" {
                             Toggle("AI cleanup (fix words, Hinglish, punctuation)", isOn: $engine.aiCleanup)
                         }
                         Button("Test connection") { engine.testCloud() }

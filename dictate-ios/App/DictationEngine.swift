@@ -59,6 +59,10 @@ final class DictationEngine: ObservableObject {
     @Published var cloudProvider = UserDefaults.standard.string(forKey: "cloudProvider") ?? "groq" {
         didSet { UserDefaults.standard.set(cloudProvider, forKey: "cloudProvider"); applyEngine() }
     }
+    @Published var sarvamKey = KeychainStore.load(account: "sarvam") {
+        didSet { KeychainStore.save(sarvamKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "sarvam"); applyEngine() }
+    }
+    private var sarvamKeyTrimmed: String { sarvamKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     @Published var groqKey = KeychainStore.load(account: "groq") {
         didSet { KeychainStore.save(groqKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "groq"); applyEngine() }
     }
@@ -152,9 +156,12 @@ final class DictationEngine: ObservableObject {
             loadedModel = ""
             loadingModel = ""
             let groq = cloudProvider == "groq"
-            let hasKey = !(groq ? groqKeyTrimmed : geminiKey).isEmpty
+            let key = cloudProvider == "sarvam" ? sarvamKeyTrimmed : (groq ? groqKeyTrimmed : geminiKey)
+            let hasKey = !key.isEmpty
             modelReady = hasKey
-            if !hasKey {
+            if cloudProvider == "sarvam" {
+                modelStatus = hasKey ? "Ready · Sarvam (made for Hindi/Hinglish) · needs internet" : "Paste your Sarvam API key below"
+            } else if !hasKey {
                 modelStatus = groq ? "Paste your free Groq API key below" : "Paste your free Gemini API key below"
             } else if groq && language == "hinglish" && geminiKey.isEmpty {
                 modelStatus = "Ready · Groq. Add a Gemini key too for Roman Hinglish (else Devanagari)"
@@ -371,7 +378,9 @@ final class DictationEngine: ObservableObject {
                               Double(clip.count) / 16_000, Double(audio.count) / 16_000, clip.count * 2 / 1024))
                 guard clip.count > 16_000 / 4 else { return finish(text: "", error: "Didn't hear any speech. Speak a bit louder.") }
                 let raw: String
-                if cloudProvider == "groq" {
+                if cloudProvider == "sarvam" {
+                    raw = try await transcribeWithSarvam(clip)
+                } else if cloudProvider == "groq" {
                     raw = try await transcribeWithGroq(clip)
                 } else {
                     raw = try await CloudTranscriber.transcribe(clip, language: language, customWords: customWords,
@@ -445,7 +454,9 @@ final class DictationEngine: ObservableObject {
     static func friendly(_ error: Error) -> String {
         if let u = error as? URLError {
             switch u.code {
-            case .timedOut: return "Google didn't answer in time. Check internet (try Wi-Fi), then tap Test connection."
+            case .timedOut:
+                let host = u.failingURL?.host ?? "the cloud service"
+                return "\(host) didn't answer in time. Check internet (try Wi-Fi), then tap Test connection."
             case .notConnectedToInternet, .networkConnectionLost: return "No internet connection."
             default: return "Network problem: \(u.localizedDescription)"
             }
@@ -496,13 +507,35 @@ final class DictationEngine: ObservableObject {
         }
     }
 
+    /// Sarvam gives Roman Hinglish directly; optional Groq AI cleanup adds punctuation/removes fillers.
+    private func transcribeWithSarvam(_ clip: [Float]) async throws -> String {
+        let text = try await SarvamTranscriber.transcribe(clip, language: language, apiKey: sarvamKeyTrimmed)
+        addLog("Sarvam: \(SarvamTranscriber.lastInfo) · raw: \(text.prefix(60))")
+        guard aiCleanup, !groqKeyTrimmed.isEmpty, !text.isEmpty else { return text }
+        do {
+            let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
+                                                            context: linkContext, apiKey: groqKeyTrimmed)
+            addLog(GroqTranscriber.lastInfo)
+            return cleaned.isEmpty ? text : cleaned
+        } catch {
+            addLog("AI cleanup failed, using Sarvam text: \(error.localizedDescription)")
+            return text
+        }
+    }
+
     @Published private(set) var testResult = ""
 
     func testCloud() {
         testResult = "Testing…"
         Task {
             do {
-                if cloudProvider == "groq" {
+                if cloudProvider == "sarvam" {
+                    // Half a second of near-silence: checks key + network for a tiny cost.
+                    let started = Date()
+                    _ = try await SarvamTranscriber.transcribe([Float](repeating: 0.0005, count: 8_000),
+                                                               language: language, apiKey: sarvamKeyTrimmed)
+                    testResult = String(format: "✅ Sarvam connected in %.1fs (%@)", Date().timeIntervalSince(started), SarvamTranscriber.lastInfo)
+                } else if cloudProvider == "groq" {
                     let secs = try await GroqTranscriber.testConnection(apiKey: groqKeyTrimmed)
                     GroqTranscriber.chatModel = ""   // re-pick the best available AI model
                     let ids = try await GroqTranscriber.availableModels(apiKey: groqKeyTrimmed)
@@ -516,6 +549,7 @@ final class DictationEngine: ObservableObject {
                 }
             } catch {
                 testResult = "❌ " + Self.friendly(error)
+                if let u = error as? URLError { addLog("Network error \(u.code.rawValue) for \(u.failingURL?.host ?? "?")") }
             }
             addLog("Test connection: \(testResult)")
         }
