@@ -22,6 +22,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Start/stop sounds", isOn: $engine.playSounds)
                 Toggle("Show Dock icon", isOn: $engine.showDockIcon)
+                Toggle("Open at login", isOn: $engine.openAtLogin)
             }
 
             Section("Speech engine") {

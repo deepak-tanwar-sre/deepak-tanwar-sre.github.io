@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ServiceManagement
 import SwiftUI
 
 /// The Mac app's brain: hold the hotkey → record; release → transcribe in the cloud,
@@ -53,6 +54,19 @@ final class MacEngine: ObservableObject {
         didSet {
             UserDefaults.standard.set(showDockIcon, forKey: "showDockIcon")
             NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
+        }
+    }
+    /// Start Dictate automatically when you log in (macOS Login Items).
+    @Published var openAtLogin = SMAppService.mainApp.status == .enabled {
+        didSet {
+            guard openAtLogin != (SMAppService.mainApp.status == .enabled) else { return }
+            do {
+                if openAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                addLog("Open at login: \(openAtLogin ? "on" : "off")")
+            } catch {
+                addLog("Open at login failed: \(error.localizedDescription) (install to /Applications with ./install-mac.sh)")
+                openAtLogin = SMAppService.mainApp.status == .enabled
+            }
         }
     }
     @Published var playSounds = UserDefaults.standard.object(forKey: "sounds") as? Bool ?? true {

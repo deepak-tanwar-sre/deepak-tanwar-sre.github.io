@@ -37,7 +37,8 @@ On the iPhone, the first time only:
 ## Mac app (menu bar, works in every app)
 
 1. `git pull && ./setup.sh`
-2. In Xcode, choose the **DictateMac** scheme and the **My Mac** destination at the top, then press ▶︎.
+2. Install it: `./install-mac.sh` (builds the app, copies it to /Applications and opens it).
+   Pressing ▶︎ in Xcode with the **DictateMac** scheme only runs a temporary copy, for development.
 3. A 🎙 icon appears in the menu bar. Allow **Microphone**, then **Accessibility**
    (System Settings → Privacy & Security → Accessibility → turn on Dictate).
 4. Menu bar icon → **Settings…** → paste your Groq key (and Sarvam key if you use it). The Mac keychain
@@ -45,8 +46,7 @@ On the iPhone, the first time only:
 5. Click into any text box (WhatsApp, Slack, Mail…), **hold Right ⌥ Option**, speak, release: the text is typed in.
    Tap it once for hands-free mode, tap again to finish, **Esc** cancels.
 
-Notes: to keep it running after you close Xcode, copy the app from Xcode (Product → Show Build Folder →
-Products/Debug/Dictate.app) to /Applications and add it under System Settings → General → Login Items.
+Notes: turn on **Open at login** in Settings so it starts with your Mac. Re-run `./install-mac.sh` after `git pull` to update.
 After a rebuild macOS may ask for Accessibility again: switch Dictate off and on in that list.
 
 ## How it works
