@@ -57,8 +57,15 @@ enum CloudTranscriber {
 
     /// Details of the last request (actual model, thinking tokens, server time) for Diagnostics.
     nonisolated(unsafe) static var lastInfo = ""
-    /// Set once Google rejects the thinking setting for this model, so we stop sending it.
-    nonisolated(unsafe) private static var thinkingConfigUnsupported = false
+    /// Ways to switch off "thinking", newest API style last. Older models take thinkingBudget,
+    /// newer ones take thinkingLevel, some take neither. The first one Google accepts is remembered.
+    private static let thinkingVariants: [[String: Any]?] = [
+        ["thinkingBudget": 0],
+        ["thinkingLevel": "minimal"],
+        ["thinkingLevel": "low"],
+        nil,
+    ]
+    nonisolated(unsafe) private static var workingVariant: [String: Int] = [:]   // model -> index
 
     private static func generate(parts: [[String: Any]], model: String, apiKey: String) async throws -> String {
         guard !apiKey.isEmpty else { throw CloudError.noKey }
@@ -67,20 +74,26 @@ enum CloudTranscriber {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(modelId):generateContent") else {
             throw CloudError.http(0, "Invalid model name")
         }
-        do {
-            return try await send(url: url, parts: parts, apiKey: apiKey, noThinking: !thinkingConfigUnsupported)
-        } catch CloudError.http(400, let message) where message.localizedCaseInsensitiveContains("think") {
-            // This model doesn't accept the thinking setting: remember that and send without it.
-            thinkingConfigUnsupported = true
-            return try await send(url: url, parts: parts, apiKey: apiKey, noThinking: false)
+        var index = workingVariant[modelId] ?? 0
+        while true {
+            do {
+                let text = try await send(url: url, parts: parts, apiKey: apiKey, thinking: thinkingVariants[index])
+                workingVariant[modelId] = index
+                return text
+            } catch CloudError.http(let code, let message)
+                        where (code == 400 || code == 404) && index < thinkingVariants.count - 1
+                            && !message.localizedCaseInsensitiveContains("API key") {
+                // "Invalid argument": this model rejects that thinking setting. Try the next style.
+                index += 1
+            }
         }
     }
 
-    private static func send(url: URL, parts: [[String: Any]], apiKey: String, noThinking: Bool) async throws -> String {
+    private static func send(url: URL, parts: [[String: Any]], apiKey: String, thinking: [String: Any]?) async throws -> String {
         var config: [String: Any] = ["temperature": 0]
         // Newer Gemini models "think" before answering by default: that's what made a 1-second clip
-        // take 36 s. Transcription needs no reasoning, so turn it off.
-        if noThinking { config["thinkingConfig"] = ["thinkingBudget": 0] }
+        // take 36 s. Transcription needs no reasoning, so turn it off (or as low as the model allows).
+        if let thinking { config["thinkingConfig"] = thinking }
         let body: [String: Any] = ["contents": [["parts": parts]], "generationConfig": config]
 
         var request = URLRequest(url: url)
@@ -99,8 +112,9 @@ enum CloudTranscriber {
             throw CloudError.http(status, String(message.prefix(200)))
         }
         let usage = json?["usageMetadata"] as? [String: Any]
-        lastInfo = String(format: "model %@ · thinking tokens %d · %.1fs",
-                          json?["modelVersion"] as? String ?? "?",
+        let setting = thinking.map { $0.map { "\($0.key)=\($0.value)" }.joined() } ?? "default"
+        lastInfo = String(format: "model %@ · %@ · thinking tokens %d · %.1fs",
+                          json?["modelVersion"] as? String ?? "?", setting,
                           usage?["thoughtsTokenCount"] as? Int ?? 0,
                           Date().timeIntervalSince(started))
         let candidate = (json?["candidates"] as? [[String: Any]])?.first
