@@ -274,7 +274,7 @@ final class DictationEngine: ObservableObject {
                 let raw = try await CloudTranscriber.transcribe(clip, language: language, customWords: customWords,
                                                                 model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
                 let text = Self.clean(raw)
-                addLog(String(format: "Cloud transcript in %.1fs", Date().timeIntervalSince(started)))
+                addLog(String(format: "Cloud transcript in %.1fs (%@)", Date().timeIntervalSince(started), CloudTranscriber.lastInfo))
                 finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
             } catch {
                 let detail = (error as? URLError).map { "network error \($0.code.rawValue)" } ?? "api"
@@ -365,7 +365,7 @@ final class DictationEngine: ObservableObject {
             do {
                 let secs = try await CloudTranscriber.testConnection(
                     model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
-                testResult = String(format: "✅ Connected in %.1fs. Key and model work.", secs)
+                testResult = String(format: "✅ Connected in %.1fs. Key and model work. (%@)", secs, CloudTranscriber.lastInfo)
             } catch {
                 testResult = "❌ " + Self.friendly(error)
             }

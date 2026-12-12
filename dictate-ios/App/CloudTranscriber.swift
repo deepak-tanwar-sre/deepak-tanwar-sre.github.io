@@ -55,6 +55,11 @@ enum CloudTranscriber {
         return Date().timeIntervalSince(start)
     }
 
+    /// Details of the last request (actual model, thinking tokens, server time) for Diagnostics.
+    nonisolated(unsafe) static var lastInfo = ""
+    /// Set once Google rejects the thinking setting for this model, so we stop sending it.
+    nonisolated(unsafe) private static var thinkingConfigUnsupported = false
+
     private static func generate(parts: [[String: Any]], model: String, apiKey: String) async throws -> String {
         guard !apiKey.isEmpty else { throw CloudError.noKey }
         let trimmed = model.trimmingCharacters(in: .whitespaces)
@@ -62,17 +67,29 @@ enum CloudTranscriber {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(modelId):generateContent") else {
             throw CloudError.http(0, "Invalid model name")
         }
+        do {
+            return try await send(url: url, parts: parts, apiKey: apiKey, noThinking: !thinkingConfigUnsupported)
+        } catch CloudError.http(400, let message) where message.localizedCaseInsensitiveContains("think") {
+            // This model doesn't accept the thinking setting: remember that and send without it.
+            thinkingConfigUnsupported = true
+            return try await send(url: url, parts: parts, apiKey: apiKey, noThinking: false)
+        }
+    }
 
-        let body: [String: Any] = [
-            "contents": [["parts": parts]],
-            "generationConfig": ["temperature": 0],
-        ]
+    private static func send(url: URL, parts: [[String: Any]], apiKey: String, noThinking: Bool) async throws -> String {
+        var config: [String: Any] = ["temperature": 0]
+        // Newer Gemini models "think" before answering by default: that's what made a 1-second clip
+        // take 36 s. Transcription needs no reasoning, so turn it off.
+        if noThinking { config["thinkingConfig"] = ["thinkingBudget": 0] }
+        let body: [String: Any] = ["contents": [["parts": parts]], "generationConfig": config]
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")   // header, never in the URL
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        let started = Date()
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -81,6 +98,11 @@ enum CloudTranscriber {
                 ?? String(data: data, encoding: .utf8) ?? "Unknown error"
             throw CloudError.http(status, String(message.prefix(200)))
         }
+        let usage = json?["usageMetadata"] as? [String: Any]
+        lastInfo = String(format: "model %@ · thinking tokens %d · %.1fs",
+                          json?["modelVersion"] as? String ?? "?",
+                          usage?["thoughtsTokenCount"] as? Int ?? 0,
+                          Date().timeIntervalSince(started))
         let candidate = (json?["candidates"] as? [[String: Any]])?.first
         let parts = (candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
         let text = parts.filter { ($0["thought"] as? Bool) != true }
