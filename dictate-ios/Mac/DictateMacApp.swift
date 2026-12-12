@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let engine = MacEngine.shared
             // Menu-bar icons can hide behind the MacBook notch, so never leave the user guessing:
             // open Settings until setup is complete, otherwise show a short "running" hint.
+            engine.addLog("Launched · set up: \(engine.isSetUp)")
             if !engine.isSetUp {
                 SettingsWindow.shared.show()
             } else {
@@ -38,8 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// The Settings window, managed directly with AppKit so it opens reliably from a menu-bar-only app.
+/// While it's open Dictate shows a Dock icon (and appears in ⌘Tab), so it's clearly "open";
+/// closing the window returns it to a menu-bar-only app that keeps listening for the hotkey.
 @MainActor
-final class SettingsWindow {
+final class SettingsWindow: NSObject, NSWindowDelegate {
     static let shared = SettingsWindow()
     private var window: NSWindow?
 
@@ -51,11 +54,19 @@ final class SettingsWindow {
             w.title = "Dictate"
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView(engine: .shared).frame(minWidth: 520, minHeight: 600))
+            w.delegate = self
             w.center()
             window = w
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.setActivationPolicy(.regular)
         window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()   // macOS 14+ may refuse plain activation; still bring it to front
+        NSApp.activate(ignoringOtherApps: true)
+        MacEngine.shared.addLog("Settings window opened")
+    }
+
+    nonisolated func windowWillClose(_ notification: Notification) {
+        MainActor.assumeIsolated { NSApp.setActivationPolicy(.accessory) }
     }
 }
 
