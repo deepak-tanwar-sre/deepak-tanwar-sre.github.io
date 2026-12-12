@@ -36,6 +36,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
         NSMicrophoneUsageDescription: Dictate turns your voice into text on this iPhone. Audio never leaves the device.
         UIBackgroundModes: [audio]
         CFBundleURLTypes:

@@ -38,7 +38,7 @@ final class AudioRecorder {
         guard !isRunning else { return }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default,
-                                options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth])
+                                options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
 
         let input = engine.inputNode
