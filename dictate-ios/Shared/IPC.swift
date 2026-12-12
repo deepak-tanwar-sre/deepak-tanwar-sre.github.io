@@ -31,7 +31,8 @@ struct SharedPayload: Codable {
     var resultId: String = ""           // changes every time a new transcript is produced
     var text: String = ""
     var error: String?
-    var updatedAt: Double = Date().timeIntervalSince1970
+    var updatedAt: Double = Date().timeIntervalSince1970   // heartbeat (every 2 s while a session runs)
+    var phaseChangedAt: Double? = nil                       // when `phase` last changed
 }
 
 @MainActor
@@ -65,6 +66,18 @@ enum SharedStore {
     static func writeContext(_ text: String) {
         contextBoard?.setData(Data(String(text.suffix(400)).utf8), forPasteboardType: "public.utf8-plain-text")
     }
+    /// The keyboard confirms which result it typed, so the app can log "typed ✓".
+    private static var ackBoard: UIPasteboard? {
+        UIPasteboard(name: UIPasteboard.Name("com.dictate.ack"), create: true)
+    }
+    static func writeAck(_ resultId: String) {
+        ackBoard?.setData(Data(resultId.utf8), forPasteboardType: "public.utf8-plain-text")
+    }
+    static func readAck() -> String {
+        guard let d = ackBoard?.data(forPasteboardType: "public.utf8-plain-text") else { return "" }
+        return String(decoding: d, as: UTF8.self)
+    }
+
     static func readContext() -> String {
         guard let d = contextBoard?.data(forPasteboardType: "public.utf8-plain-text") else { return "" }
         return String(decoding: d, as: UTF8.self)

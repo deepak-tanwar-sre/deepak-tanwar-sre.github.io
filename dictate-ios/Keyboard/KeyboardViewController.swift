@@ -12,7 +12,11 @@ final class KeyboardViewController: UIInputViewController {
     private var appAlive = false
     private var pingWork: DispatchWorkItem?
     private var deleteTimer: Timer?
-    private var state: UIState = .needsApp { didSet { render() } }
+    private var state: UIState = .needsApp { didSet { render(); updatePolling() } }
+    /// When we last sent start/stop. App status older than this is ignored (prevents the UI
+    /// flipping back to "ready" before the app has processed our command).
+    private var lastCommandAt: Double = 0
+    private var pollTimer: Timer?
 
     /// Only insert results we asked for, and never the same one twice.
     private var awaitingResult: Bool {
@@ -38,6 +42,29 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refresh()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    /// While waiting for the app, check the shared status ~3×/s. App→keyboard notifications turned
+    /// out to be unreliable, so this is the dependable path for typing the result.
+    private func updatePolling() {
+        let waiting = state == .recording || state == .transcribing || awaitingResult
+        if waiting, pollTimer == nil {
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleResult()
+                    self?.syncFromApp()
+                }
+            }
+        } else if !waiting {
+            pollTimer?.invalidate()
+            pollTimer = nil
+        }
     }
 
     override func viewWillLayoutSubviews() {
@@ -80,6 +107,8 @@ final class KeyboardViewController: UIInputViewController {
 
     private func syncFromApp() {
         guard hasFullAccess, let p = SharedStore.read() else { return }
+        // Ignore status written before our last command: the app hasn't processed it yet.
+        if (p.phaseChangedAt ?? p.updatedAt) < lastCommandAt { return }
         if !p.sessionActive { if !appAlive { state = .needsApp }; return }
         appAlive = true
         switch p.phase {
@@ -96,6 +125,7 @@ final class KeyboardViewController: UIInputViewController {
         awaitingResult = false
         if !p.text.isEmpty {
             insert(p.text)
+            SharedStore.writeAck(p.resultId)
             flash("Inserted ✓")
         } else if let err = p.error {
             flash(err)
@@ -129,6 +159,7 @@ final class KeyboardViewController: UIInputViewController {
                 if self.appAlive || SharedStore.appIsAlive() {
                     self.appAlive = true
                     SharedStore.writeContext(self.textDocumentProxy.documentContextBeforeInput ?? "")
+                    self.lastCommandAt = Date().timeIntervalSince1970
                     DictateIPC.post(DictateIPC.start)
                     self.state = .recording
                 } else {
@@ -139,9 +170,11 @@ final class KeyboardViewController: UIInputViewController {
         case .ready:
             awaitingResult = true
             SharedStore.writeContext(textDocumentProxy.documentContextBeforeInput ?? "")
+            lastCommandAt = Date().timeIntervalSince1970
             DictateIPC.post(DictateIPC.start)
             state = .recording
         case .recording:
+            lastCommandAt = Date().timeIntervalSince1970
             DictateIPC.post(DictateIPC.stop)
             state = .transcribing
         case .transcribing:

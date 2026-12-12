@@ -214,7 +214,9 @@ enum KeychainStore {
 /// Groq: free, very fast hosted Whisper Large-v3 (get a key at console.groq.com/keys).
 /// Much more accurate than the small on-device Whisper models, especially for Hindi.
 enum GroqTranscriber {
-    static let model = "whisper-large-v3"
+    // Turbo was trained only to transcribe (no translation data), so it keeps Hinglish as spoken
+    // instead of sometimes translating it to English like whisper-large-v3 did.
+    static let model = "whisper-large-v3-turbo"
     nonisolated(unsafe) static var lastInfo = ""
 
     private static let session: URLSession = {

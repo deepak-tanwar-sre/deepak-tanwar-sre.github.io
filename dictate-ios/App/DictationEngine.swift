@@ -97,7 +97,10 @@ final class DictationEngine: ObservableObject {
             self?.addLog("Keyboard: start")
             self?.startRecording()
         }
-        darwin.observe(DictateIPC.stop) { [weak self] in self?.stopRecording() }
+        darwin.observe(DictateIPC.stop) { [weak self] in
+            self?.addLog("Keyboard: stop")
+            self?.stopRecording()
+        }
         darwin.observe(DictateIPC.cancel) { [weak self] in self?.cancelRecording() }
         darwin.observe(DictateIPC.ping) { [weak self] in
             guard let self else { return }
@@ -219,7 +222,14 @@ final class DictationEngine: ObservableObject {
         publish()
     }
 
+    private var lastAckLogged = ""
+
     private func heartbeat() {
+        let ack = SharedStore.readAck()
+        if !ack.isEmpty, ack != lastAckLogged {
+            lastAckLogged = ack
+            addLog("Keyboard typed the text ✓")
+        }
         guard sessionActive, var p = SharedStore.read() else { return }
         p.sessionActive = true
         p.updatedAt = Date().timeIntervalSince1970
@@ -488,6 +498,7 @@ final class DictationEngine: ObservableObject {
 
     private func publish(newResult: String? = nil, error: String? = nil) {
         var payload = SharedStore.read() ?? SharedPayload()
+        if payload.phase != phase.rawValue { payload.phaseChangedAt = Date().timeIntervalSince1970 }
         payload.phase = phase.rawValue
         payload.sessionActive = sessionActive
         payload.updatedAt = Date().timeIntervalSince1970
