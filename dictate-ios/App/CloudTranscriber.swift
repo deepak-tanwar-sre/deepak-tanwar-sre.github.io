@@ -11,7 +11,7 @@ enum CloudTranscriber {
 
         var errorDescription: String? {
             switch self {
-            case .noKey: return "Add your free Gemini API key in Dictate → Engine."
+            case .noKey: return "Add your free API key in Dictate → Engine."
             case .http(let code, let message): return "Cloud error \(code): \(message)"
             }
         }
@@ -53,6 +53,19 @@ enum CloudTranscriber {
         let start = Date()
         _ = try await generate(parts: [["text": "Reply with the single word OK."]], model: model, apiKey: apiKey)
         return Date().timeIntervalSince(start)
+    }
+
+    /// Convert a Hindi (Devanagari) transcript to Roman Hinglish with a fast text-only request.
+    static func romanizeHinglish(_ text: String, model: String, apiKey: String) async throws -> String {
+        let prompt = """
+        Convert this transcript to Roman (Latin) script exactly the way Indians type Hinglish on WhatsApp, \
+        for example "Mera naam kya hai? Mujhe nahi pata." Write English words in normal English spelling \
+        (e.g. "मीटिंग" -> "meeting"). Do not translate, summarize or add anything. Output only the converted text.
+
+        Transcript:
+        \(text)
+        """
+        return try await generate(parts: [["text": prompt]], model: model, apiKey: apiKey)
     }
 
     /// Details of the last request (actual model, thinking tokens, server time) for Diagnostics.
@@ -195,5 +208,71 @@ enum KeychainStore {
         var out: AnyObject?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
+    }
+}
+
+/// Groq: free, very fast hosted Whisper Large-v3 (get a key at console.groq.com/keys).
+/// Much more accurate than the small on-device Whisper models, especially for Hindi.
+enum GroqTranscriber {
+    static let model = "whisper-large-v3"
+    nonisolated(unsafe) static var lastInfo = ""
+
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForResource = 60
+        return URLSession(configuration: c)
+    }()
+
+    /// language: Whisper code ("hi", "en"…). prompt: optional spelling hints (names, style).
+    static func transcribe(_ samples: [Float], language: String, prompt: String, apiKey: String) async throws -> String {
+        guard !apiKey.isEmpty else { throw CloudTranscriber.CloudError.noKey }
+        let boundary = "dictate-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("model", model)
+        field("language", language)
+        field("temperature", "0")
+        field("response_format", "json")
+        if !prompt.isEmpty { field("prompt", prompt) }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        body.append(CloudTranscriber.wav(samples))
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var request = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+
+        let started = Date()
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200 else {
+            let message = (json?["error"] as? [String: Any])?["message"] as? String
+                ?? String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw CloudTranscriber.CloudError.http(status, String(message.prefix(200)))
+        }
+        lastInfo = String(format: "groq %@ · %.1fs", model, Date().timeIntervalSince(started))
+        return (json?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Checks the key by listing models (no audio, no quota used). Returns seconds taken.
+    static func testConnection(apiKey: String) async throws -> Double {
+        guard !apiKey.isEmpty else { throw CloudTranscriber.CloudError.noKey }
+        var request = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/models")!)
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        let started = Date()
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let message = (json?["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
+            throw CloudTranscriber.CloudError.http(status, message)
+        }
+        return Date().timeIntervalSince(started)
     }
 }

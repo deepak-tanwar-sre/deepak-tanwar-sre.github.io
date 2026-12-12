@@ -61,20 +61,35 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
 
                     if engine.isCloud {
-                        SecureField("Paste Gemini API key", text: $engine.apiKey)
+                        Picker("Cloud service", selection: $engine.cloudProvider) {
+                            Text("Groq · fastest, best Hindi (recommended)").tag("groq")
+                            Text("Gemini · slower on free tier").tag("gemini")
+                        }
+                        if engine.cloudProvider == "groq" {
+                            SecureField("Paste Groq API key", text: $engine.groqKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Link("Get a free Groq key → console.groq.com/keys",
+                                 destination: URL(string: "https://console.groq.com/keys")!)
+                                .font(.footnote)
+                        }
+                        SecureField(engine.cloudProvider == "groq" ? "Gemini key (optional, for Roman Hinglish)" : "Paste Gemini API key",
+                                    text: $engine.apiKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Picker("Cloud model", selection: $engine.cloudModel) {
-                            ForEach(CloudTranscriber.models, id: \.id) { Text($0.label).tag($0.id) }
+                        if engine.cloudProvider == "gemini" {
+                            Picker("Gemini model", selection: $engine.cloudModel) {
+                                ForEach(CloudTranscriber.models, id: \.id) { Text($0.label).tag($0.id) }
+                            }
+                            Link("Get a free key → aistudio.google.com/apikey",
+                                 destination: URL(string: "https://aistudio.google.com/apikey")!)
+                                .font(.footnote)
                         }
                         Button("Test connection") { engine.testCloud() }
                         if !engine.testResult.isEmpty {
                             Text(engine.testResult).font(.footnote)
                         }
-                        Link("Get a free key → aistudio.google.com/apikey",
-                             destination: URL(string: "https://aistudio.google.com/apikey")!)
-                            .font(.footnote)
-                        Text("Free tier. Audio is sent to Google for transcription. Use On-device for full privacy.")
+                        Text("Free tiers. Audio is sent to the cloud service for transcription. Use On-device for full privacy.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Picker("Whisper model", selection: $engine.modelName) {

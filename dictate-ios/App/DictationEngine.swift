@@ -35,7 +35,7 @@ final class DictationEngine: ObservableObject {
     }
     /// "hinglish" = Hindi/English mix written in Roman letters ("Mera naam kya hai").
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "en" {
-        didSet { UserDefaults.standard.set(language, forKey: "language") }
+        didSet { UserDefaults.standard.set(language, forKey: "language"); if isCloud { applyEngine() } }
     }
     /// Names and words Whisper should spell your way (e.g. "Deepak, Tanwar, Gurgaon").
     @Published var customWords = UserDefaults.standard.string(forKey: "customWords") ?? "" {
@@ -55,6 +55,15 @@ final class DictationEngine: ObservableObject {
         didSet { UserDefaults.standard.set(cloudModel, forKey: "cloudModel") }
     }
     var isCloud: Bool { engineMode == "cloud" }
+    /// "groq" = Whisper Large-v3 on Groq (fast) · "gemini" = Gemini audio (slow on the free tier).
+    @Published var cloudProvider = UserDefaults.standard.string(forKey: "cloudProvider") ?? "groq" {
+        didSet { UserDefaults.standard.set(cloudProvider, forKey: "cloudProvider"); applyEngine() }
+    }
+    @Published var groqKey = KeychainStore.load(account: "groq") {
+        didSet { KeychainStore.save(groqKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "groq"); applyEngine() }
+    }
+    private var geminiKey: String { apiKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var groqKeyTrimmed: String { groqKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// Minutes the background session stays alive after the last dictation (0 = until you stop it).
     @Published var sessionMinutes = UserDefaults.standard.object(forKey: "sessionMinutes") as? Int ?? 15 {
         didSet { UserDefaults.standard.set(sessionMinutes, forKey: "sessionMinutes"); resetIdleTimer() }
@@ -122,9 +131,16 @@ final class DictationEngine: ObservableObject {
             whisper = nil
             loadedModel = ""
             loadingModel = ""
-            let hasKey = !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
+            let groq = cloudProvider == "groq"
+            let hasKey = !(groq ? groqKeyTrimmed : geminiKey).isEmpty
             modelReady = hasKey
-            modelStatus = hasKey ? "Ready · Cloud (Gemini) · needs internet" : "Paste your free Gemini API key below"
+            if !hasKey {
+                modelStatus = groq ? "Paste your free Groq API key below" : "Paste your free Gemini API key below"
+            } else if groq && language == "hinglish" && geminiKey.isEmpty {
+                modelStatus = "Ready · Groq. Add a Gemini key too for Roman Hinglish (else Devanagari)"
+            } else {
+                modelStatus = groq ? "Ready · Cloud (Groq Whisper Large) · needs internet" : "Ready · Cloud (Gemini) · needs internet"
+            }
         } else {
             loadModel()
         }
@@ -271,10 +287,16 @@ final class DictationEngine: ObservableObject {
                 addLog(String(format: "Sending %.1fs of speech (recorded %.1fs, %d KB)",
                               Double(clip.count) / 16_000, Double(audio.count) / 16_000, clip.count * 2 / 1024))
                 guard clip.count > 16_000 / 4 else { return finish(text: "", error: "Didn't hear any speech. Speak a bit louder.") }
-                let raw = try await CloudTranscriber.transcribe(clip, language: language, customWords: customWords,
-                                                                model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                let raw: String
+                if cloudProvider == "groq" {
+                    raw = try await transcribeWithGroq(clip)
+                } else {
+                    raw = try await CloudTranscriber.transcribe(clip, language: language, customWords: customWords,
+                                                                model: cloudModel, apiKey: geminiKey)
+                    addLog("Gemini: \(CloudTranscriber.lastInfo)")
+                }
                 let text = Self.clean(raw)
-                addLog(String(format: "Cloud transcript in %.1fs (%@)", Date().timeIntervalSince(started), CloudTranscriber.lastInfo))
+                addLog(String(format: "Cloud transcript in %.1fs total", Date().timeIntervalSince(started)))
                 finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
             } catch {
                 let detail = (error as? URLError).map { "network error \($0.code.rawValue)" } ?? "api"
@@ -348,7 +370,7 @@ final class DictationEngine: ObservableObject {
         if case CloudTranscriber.CloudError.http(let code, let msg) = error {
             switch code {
             case 400 where msg.localizedCaseInsensitiveContains("API key"), 401, 403:
-                return "API key rejected. Copy it again from aistudio.google.com/apikey."
+                return "API key rejected. Copy it again (Groq: console.groq.com/keys · Gemini: aistudio.google.com/apikey)."
             case 404: return "Model not found. Pick another Cloud model."
             case 429: return "Free limit reached for now. Wait a minute and try again."
             default: break
@@ -357,15 +379,41 @@ final class DictationEngine: ObservableObject {
         return error.localizedDescription
     }
 
+    /// Groq Whisper Large-v3. For Hinglish: transcribe as Hindi (most accurate), then convert to
+    /// Roman letters with a fast Gemini text request (if a Gemini key is set).
+    private func transcribeWithGroq(_ clip: [Float]) async throws -> String {
+        let hinglish = language == "hinglish"
+        let lang = hinglish ? "hi" : language
+        var prompt = lang == "hi" ? Self.hindiPrompt : ""
+        let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !words.isEmpty { prompt += " \(words)." }
+        let text = try await GroqTranscriber.transcribe(clip, language: lang, prompt: prompt, apiKey: groqKeyTrimmed)
+        addLog("Groq: \(GroqTranscriber.lastInfo)")
+        guard hinglish, !geminiKey.isEmpty, !text.isEmpty else { return text }
+        let started = Date()
+        do {
+            let roman = try await CloudTranscriber.romanizeHinglish(text, model: cloudModel, apiKey: geminiKey)
+            addLog(String(format: "Roman Hinglish via Gemini text in %.1fs", Date().timeIntervalSince(started)))
+            return roman.isEmpty ? text : roman
+        } catch {
+            addLog("Romanize failed, keeping Hindi text: \(error.localizedDescription)")
+            return text
+        }
+    }
+
     @Published private(set) var testResult = ""
 
     func testCloud() {
         testResult = "Testing…"
         Task {
             do {
-                let secs = try await CloudTranscriber.testConnection(
-                    model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
-                testResult = String(format: "✅ Connected in %.1fs. Key and model work. (%@)", secs, CloudTranscriber.lastInfo)
+                if cloudProvider == "groq" {
+                    let secs = try await GroqTranscriber.testConnection(apiKey: groqKeyTrimmed)
+                    testResult = String(format: "✅ Groq connected in %.1fs. Key works.", secs)
+                } else {
+                    let secs = try await CloudTranscriber.testConnection(model: cloudModel, apiKey: geminiKey)
+                    testResult = String(format: "✅ Connected in %.1fs. Key and model work. (%@)", secs, CloudTranscriber.lastInfo)
+                }
             } catch {
                 testResult = "❌ " + Self.friendly(error)
             }

@@ -57,7 +57,10 @@ On the iPhone, the first time only:
 | `project.yml` / `setup.sh` | Project definition (XcodeGen) + one-command setup |
 
 ## Engines
-- **Cloud (Gemini, free tier):** best for Hindi/Hinglish, and lets you choose Roman Hinglish output.
+- **Cloud · Groq (free, recommended):** Whisper Large-v3, usually answers in about 1 s, much better
+  Hindi than on-device. Key: https://console.groq.com/keys. For Roman Hinglish it converts the Hindi
+  text with a fast Gemini *text* request (optional Gemini key).
+- **Cloud · Gemini (free tier):** audio processing was ~40 s per clip in testing, so it's slow. best for Hindi/Hinglish, and lets you choose Roman Hinglish output.
   Get a key at https://aistudio.google.com/apikey and paste it in the app (stored in the iOS Keychain).
   Audio is sent to Google. Uses almost no memory, so iOS keeps the app alive in the background.
 - **On-device (WhisperKit):** fully offline and private. Fine for English, weak for Hindi.
