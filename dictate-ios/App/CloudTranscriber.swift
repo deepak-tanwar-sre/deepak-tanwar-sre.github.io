@@ -26,8 +26,8 @@ enum CloudTranscriber {
     /// Dedicated session: sensible timeouts, works on mobile data and in Low Data Mode.
     private static let session: URLSession = {
         let c = URLSessionConfiguration.default
-        c.timeoutIntervalForRequest = 25      // max wait for the server to start answering
-        c.timeoutIntervalForResource = 60     // max for the whole request
+        c.timeoutIntervalForRequest = 45      // max silence on the connection (upload + Google processing)
+        c.timeoutIntervalForResource = 90     // max for the whole request
         c.waitsForConnectivity = false        // fail fast with a clear error when offline
         c.allowsExpensiveNetworkAccess = true
         c.allowsConstrainedNetworkAccess = true

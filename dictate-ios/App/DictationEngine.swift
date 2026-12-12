@@ -267,7 +267,11 @@ final class DictationEngine: ObservableObject {
             defer { UIApplication.shared.endBackgroundTask(bg) }
             do {
                 let started = Date()
-                let raw = try await CloudTranscriber.transcribe(audio, language: language, customWords: customWords,
+                let clip = Self.trimSilence(audio)
+                addLog(String(format: "Sending %.1fs of speech (recorded %.1fs, %d KB)",
+                              Double(clip.count) / 16_000, Double(audio.count) / 16_000, clip.count * 2 / 1024))
+                guard clip.count > 16_000 / 4 else { return finish(text: "", error: "Didn't hear any speech. Speak a bit louder.") }
+                let raw = try await CloudTranscriber.transcribe(clip, language: language, customWords: customWords,
                                                                 model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
                 let text = Self.clean(raw)
                 addLog(String(format: "Cloud transcript in %.1fs", Date().timeIntervalSince(started)))
@@ -307,6 +311,29 @@ final class DictationEngine: ObservableObject {
         } catch {
             finish(text: "", error: error.localizedDescription)
         }
+    }
+
+    /// Cut silence at the start and end (keeps 0.3 s padding) so less audio is uploaded.
+    static func trimSilence(_ a: [Float]) -> [Float] {
+        let frame = 320   // 20 ms at 16 kHz
+        guard a.count > frame * 4 else { return a }
+        var energies: [Float] = []
+        energies.reserveCapacity(a.count / frame)
+        var i = 0
+        while i + frame <= a.count {
+            var sum: Float = 0
+            for j in i..<(i + frame) { sum += a[j] * a[j] }
+            energies.append(sqrt(sum / Float(frame)))
+            i += frame
+        }
+        let peak = energies.max() ?? 0
+        let threshold = max(0.004, peak * 0.06)
+        guard let first = energies.firstIndex(where: { $0 > threshold }),
+              let last = energies.lastIndex(where: { $0 > threshold }) else { return [] }
+        let pad = 15   // frames = 0.3 s
+        let start = max(0, first - pad) * frame
+        let end = min(a.count, (last + 1 + pad) * frame)
+        return Array(a[start..<end])
     }
 
     /// Plain-language error messages for the most common cloud problems.
