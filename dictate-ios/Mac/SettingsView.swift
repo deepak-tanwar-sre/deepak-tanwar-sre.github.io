@@ -21,6 +21,7 @@ struct SettingsView: View {
                 Text("Hold the hotkey, speak, release: the text is typed where your cursor is (WhatsApp, Slack, Mail, anything). Tap it once for hands-free; tap again to finish. Esc cancels.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Start/stop sounds", isOn: $engine.playSounds)
+                Toggle("Show Dock icon", isOn: $engine.showDockIcon)
             }
 
             Section("Speech engine") {
@@ -29,10 +30,12 @@ struct SettingsView: View {
                     Text("Sarvam AI · best Roman Hinglish").tag("sarvam")
                 }
                 SecureField("Groq API key (also used for AI edit)", text: $engine.groqKey)
+                Text(MacEngine.keyHint(engine.groqKey, service: "groq")).font(.caption).foregroundStyle(.secondary)
                 Link("Get a free Groq key → console.groq.com/keys", destination: URL(string: "https://console.groq.com/keys")!)
                     .font(.caption)
                 if engine.provider == "sarvam" {
                     SecureField("Sarvam API key", text: $engine.sarvamKey)
+                    Text(MacEngine.keyHint(engine.sarvamKey, service: "sarvam")).font(.caption).foregroundStyle(.secondary)
                     Link("Get a Sarvam key → dashboard.sarvam.ai", destination: URL(string: "https://dashboard.sarvam.ai")!)
                         .font(.caption)
                 }

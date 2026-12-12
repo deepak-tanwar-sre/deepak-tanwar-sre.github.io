@@ -28,10 +28,10 @@ final class MacEngine: ObservableObject {
         didSet { UserDefaults.standard.set(provider, forKey: "cloudProvider") }
     }
     @Published var groqKey = KeychainStore.load(account: "groq") {
-        didSet { KeychainStore.save(trim(groqKey), account: "groq") }
+        didSet { KeychainStore.save(Self.cleanKey(groqKey), account: "groq") }
     }
     @Published var sarvamKey = KeychainStore.load(account: "sarvam") {
-        didSet { KeychainStore.save(trim(sarvamKey), account: "sarvam") }
+        didSet { KeychainStore.save(Self.cleanKey(sarvamKey), account: "sarvam") }
     }
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "hinglish" {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
@@ -47,6 +47,13 @@ final class MacEngine: ObservableObject {
     }
     @Published var hotkey = Hotkey(rawValue: UserDefaults.standard.string(forKey: "hotkey") ?? "") ?? .rightOption {
         didSet { UserDefaults.standard.set(hotkey.rawValue, forKey: "hotkey"); hotkeys.key = hotkey }
+    }
+    /// Dock icon on (default): clicking Dictate in the Dock/Finder always opens Settings.
+    @Published var showDockIcon = UserDefaults.standard.object(forKey: "showDockIcon") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showDockIcon, forKey: "showDockIcon")
+            NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
+        }
     }
     @Published var playSounds = UserDefaults.standard.object(forKey: "sounds") as? Bool ?? true {
         didSet { UserDefaults.standard.set(playSounds, forKey: "sounds") }
@@ -88,7 +95,26 @@ final class MacEngine: ObservableObject {
 
     /// Mic + Accessibility allowed and a key for the chosen service entered.
     var isSetUp: Bool {
-        micOK && Paster.isTrusted && !(provider == "groq" ? trim(groqKey) : trim(sarvamKey)).isEmpty
+        micOK && Paster.isTrusted && !(provider == "groq" ? Self.cleanKey(groqKey) : Self.cleanKey(sarvamKey)).isEmpty
+    }
+
+    /// Removes what often sneaks in when pasting a key: spaces/newlines anywhere, quotes, "Bearer ".
+    static func cleanKey(_ raw: String) -> String {
+        var k = raw.components(separatedBy: .whitespacesAndNewlines).joined()
+        k = k.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`“”‘’"))
+        if k.lowercased().hasPrefix("bearer") { k = String(k.dropFirst(6)) }
+        return k
+    }
+
+    /// Shown under the key field so you can check the right key was saved, without revealing it.
+    static func keyHint(_ raw: String, service: String) -> String {
+        let k = cleanKey(raw)
+        guard !k.isEmpty else { return "No key saved" }
+        let masked = "\(k.prefix(4))…\(k.suffix(4)) · \(k.count) characters"
+        if service == "groq", !k.hasPrefix("gsk_") {
+            return "⚠️ \(masked). Groq keys start with gsk_ — this looks like a different key."
+        }
+        return "Saved: \(masked)"
     }
 
     private func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -139,7 +165,7 @@ final class MacEngine: ObservableObject {
     func startRecording() {
         guard phase == .idle else { return }
         guard micOK else { lastError = "Allow microphone access (System Settings → Privacy & Security → Microphone)"; requestMic(); return }
-        guard !(provider == "groq" ? trim(groqKey) : trim(sarvamKey)).isEmpty else {
+        guard !(provider == "groq" ? Self.cleanKey(groqKey) : Self.cleanKey(sarvamKey)).isEmpty else {
             lastError = "Add your \(provider == "groq" ? "Groq" : "Sarvam") API key in Settings."
             Overlay.shared.flash(lastError!)
             return
@@ -193,7 +219,7 @@ final class MacEngine: ObservableObject {
             var text: String
             var englishPass = ""
             if provider == "sarvam" {
-                text = try await SarvamTranscriber.transcribe(clip, language: language, apiKey: trim(sarvamKey))
+                text = try await SarvamTranscriber.transcribe(clip, language: language, apiKey: Self.cleanKey(sarvamKey))
                 addLog("Sarvam: \(SarvamTranscriber.lastInfo)")
             } else {
                 let hinglish = language == "hinglish"
@@ -202,14 +228,14 @@ final class MacEngine: ObservableObject {
                     // Mixed Hindi + English: listen twice (Hindi mode + English mode) in parallel and let
                     // the AI merge them, so English words in a Hindi sentence aren't garbled.
                     let both = try await GroqTranscriber.transcribeHinglish(clip, prompt: Self.hindiPrompt + words,
-                                                                            apiKey: trim(groqKey))
+                                                                            apiKey: Self.cleanKey(groqKey))
                     text = both.hindi
                     englishPass = Self.clean(both.english)
                     addLog("Groq dual pass · hi: \(text.prefix(50)) · en: \(englishPass.prefix(50))")
                 } else {
                     let prompt = (hinglish ? Self.hinglishPrompt : language == "hi" ? Self.hindiPrompt : "") + words
                     text = try await GroqTranscriber.transcribe(clip, language: hinglish ? "hi" : language,
-                                                                prompt: prompt, apiKey: trim(groqKey))
+                                                                prompt: prompt, apiKey: Self.cleanKey(groqKey))
                     addLog("Groq: \(GroqTranscriber.lastInfo)")
                 }
             }
@@ -217,13 +243,13 @@ final class MacEngine: ObservableObject {
             lastRaw = englishPass.isEmpty ? text : "\(text)  |  \(englishPass)"
             if Task.isCancelled { return }
             if !text.isEmpty, aiCleanup {
-                if trim(groqKey).isEmpty {
+                if Self.cleanKey(groqKey).isEmpty {
                     addLog("AI cleanup skipped: add your Groq key")
                 } else {
                     do {
                         let cleaned = try await GroqTranscriber.cleanUp(raw: text, language: language, customWords: customWords,
                                                                         context: "", polish: polish,
-                                                                        englishPass: englishPass, apiKey: trim(groqKey))
+                                                                        englishPass: englishPass, apiKey: Self.cleanKey(groqKey))
                         addLog("\(GroqTranscriber.lastInfo) · raw: \(text.prefix(60))")
                         if !cleaned.isEmpty { text = cleaned }
                     } catch {
@@ -237,7 +263,7 @@ final class MacEngine: ObservableObject {
         } catch {
             if Task.isCancelled { return }
             addLog("Cloud failed: \(error.localizedDescription)")
-            finish(text: "", error: Self.friendly(error))
+            finish(text: "", error: friendly(error))
         }
     }
 
@@ -275,14 +301,14 @@ final class MacEngine: ObservableObject {
                 if provider == "sarvam" {
                     let t = Date()
                     _ = try await SarvamTranscriber.transcribe([Float](repeating: 0.0005, count: 8_000),
-                                                               language: language, apiKey: trim(sarvamKey))
+                                                               language: language, apiKey: Self.cleanKey(sarvamKey))
                     testResult = String(format: "✅ Sarvam connected in %.1fs", Date().timeIntervalSince(t))
                 } else {
-                    let s = try await GroqTranscriber.testConnection(apiKey: trim(groqKey))
+                    let s = try await GroqTranscriber.testConnection(apiKey: Self.cleanKey(groqKey))
                     testResult = String(format: "✅ Groq connected in %.1fs", s)
                 }
             } catch {
-                testResult = "❌ " + Self.friendly(error)
+                testResult = "❌ " + friendly(error)
             }
         }
     }
@@ -323,19 +349,21 @@ final class MacEngine: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func friendly(_ error: Error) -> String {
+    func friendly(_ error: Error) -> String {
+        let service = provider == "sarvam" ? "Sarvam" : "Groq"
         if let u = error as? URLError {
             switch u.code {
-            case .timedOut: return "\(u.failingURL?.host ?? "The cloud service") didn't answer in time."
+            case .timedOut: return "\(u.failingURL?.host ?? service) didn't answer in time."
             case .notConnectedToInternet, .networkConnectionLost: return "No internet connection."
             default: return "Network problem: \(u.localizedDescription)"
             }
         }
-        if case CloudTranscriber.CloudError.http(let code, _) = error {
+        if case CloudTranscriber.CloudError.http(let code, let message) = error {
             switch code {
-            case 401, 403: return "API key rejected. Copy it again into Settings."
-            case 429: return "Free limit reached for now. Wait a minute."
-            default: break
+            case 401, 403:
+                return "\(service) rejected the key (\(code): \(message.prefix(80))). Create a new key and paste it in Settings → \(service) API key."
+            case 429: return "\(service) free limit reached for now. Wait a minute."
+            default: return "\(service) error \(code): \(message.prefix(120))"
             }
         }
         return error.localizedDescription

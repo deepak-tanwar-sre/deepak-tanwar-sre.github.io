@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Menu-bar icons can hide behind the MacBook notch, so never leave the user guessing:
             // open Settings until setup is complete, otherwise show a short "running" hint.
             engine.addLog("Launched · set up: \(engine.isSetUp)")
+            NSApp.setActivationPolicy(engine.showDockIcon ? .regular : .accessory)
             if !engine.isSetUp {
                 SettingsWindow.shared.show()
             } else {
@@ -58,7 +59,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             w.center()
             window = w
         }
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(.regular)   // visible in Dock/⌘Tab while Settings is open
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()   // macOS 14+ may refuse plain activation; still bring it to front
         NSApp.activate(ignoringOtherApps: true)
@@ -66,7 +67,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     }
 
     nonisolated func windowWillClose(_ notification: Notification) {
-        MainActor.assumeIsolated { NSApp.setActivationPolicy(.accessory) }
+        MainActor.assumeIsolated {
+            if !MacEngine.shared.showDockIcon { NSApp.setActivationPolicy(.accessory) }
+        }
     }
 }
 
