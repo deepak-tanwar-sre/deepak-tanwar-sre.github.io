@@ -3,6 +3,7 @@ import SwiftUI
 /// Menu-bar app (no Dock icon): hold the hotkey anywhere, speak, release → text is typed where your cursor is.
 @main
 struct DictateMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engine = MacEngine.shared
 
     var body: some Scene {
@@ -12,18 +13,54 @@ struct DictateMacApp: App {
             Image(systemName: engine.phase == .recording ? "mic.fill"
                   : engine.phase == .transcribing ? "waveform" : "mic")
         }
+    }
+}
 
-        Window("Dictate", id: "settings") {
-            SettingsView(engine: engine)
-                .frame(minWidth: 520, minHeight: 600)
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            let engine = MacEngine.shared
+            // Menu-bar icons can hide behind the MacBook notch, so never leave the user guessing:
+            // open Settings until setup is complete, otherwise show a short "running" hint.
+            if !engine.isSetUp {
+                SettingsWindow.shared.show()
+            } else {
+                Overlay.shared.flash("Dictate is running · hold \(engine.hotkey.label) to talk")
+            }
         }
-        .windowResizability(.contentSize)
+    }
+
+    /// Opening the app again (Finder, Spotlight, Launchpad) while it's running shows Settings.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { SettingsWindow.shared.show() }
+        return true
+    }
+}
+
+/// The Settings window, managed directly with AppKit so it opens reliably from a menu-bar-only app.
+@MainActor
+final class SettingsWindow {
+    static let shared = SettingsWindow()
+    private var window: NSWindow?
+
+    func show() {
+        if window == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 680),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+            w.title = "Dictate"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView(engine: .shared).frame(minWidth: 520, minHeight: 600))
+            w.center()
+            window = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 }
 
 private struct MenuContent: View {
     @ObservedObject var engine: MacEngine
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text(status)
@@ -32,11 +69,8 @@ private struct MenuContent: View {
         if !engine.lastText.isEmpty {
             Button("Copy last: \(engine.lastText.prefix(40))") { Paster.copy(engine.lastText) }
         }
-        Button("Settings…") {
-            openWindow(id: "settings")
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        .keyboardShortcut(",")
+        Button("Settings…") { SettingsWindow.shared.show() }
+            .keyboardShortcut(",")
         Divider()
         Button("Quit Dictate") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }

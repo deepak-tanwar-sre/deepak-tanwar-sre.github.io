@@ -86,6 +86,11 @@ final class MacEngine: ObservableObject {
         requestMic()
     }
 
+    /// Mic + Accessibility allowed and a key for the chosen service entered.
+    var isSetUp: Bool {
+        micOK && Paster.isTrusted && !(provider == "groq" ? trim(groqKey) : trim(sarvamKey)).isEmpty
+    }
+
     private func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func refreshPermissions() {
