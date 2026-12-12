@@ -56,6 +56,12 @@ On the iPhone, the first time only:
 | `Shared/IPC.swift` | Messages between keyboard and app |
 | `project.yml` / `setup.sh` | Project definition (XcodeGen) + one-command setup |
 
+## Engines
+- **Cloud (Gemini, free tier):** best for Hindi/Hinglish, and lets you choose Roman Hinglish output.
+  Get a key at https://aistudio.google.com/apikey and paste it in the app (stored in the iOS Keychain).
+  Audio is sent to Google. Uses almost no memory, so iOS keeps the app alive in the background.
+- **On-device (WhisperKit):** fully offline and private. Fine for English, weak for Hindi.
+
 ## Good to know
 - **Free Apple ID:** the app stops opening after **7 days**. Plug in and press ▶︎ again to renew it;
   your settings and model stay. A paid developer account ($99/yr) makes it last a year.

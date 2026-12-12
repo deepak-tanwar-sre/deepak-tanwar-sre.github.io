@@ -1,0 +1,131 @@
+import Foundation
+import Security
+
+/// Cloud speech-to-text with Google Gemini (free tier: get a key at aistudio.google.com/apikey).
+/// Much better than small on-device Whisper at Hindi/Hinglish, because the model is huge and follows
+/// instructions such as "write Hinglish in Roman letters". Needs internet; audio is sent to Google.
+enum CloudTranscriber {
+    enum CloudError: LocalizedError {
+        case noKey
+        case http(Int, String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noKey: return "Add your free Gemini API key in Dictate → Engine."
+            case .http(let code, let message): return "Cloud error \(code): \(message)"
+            }
+        }
+    }
+
+    static func transcribe(_ samples: [Float], language: String, customWords: String,
+                           model: String, apiKey: String) async throws -> String {
+        guard !apiKey.isEmpty else { throw CloudError.noKey }
+        let modelId = model.trimmingCharacters(in: .whitespaces).isEmpty ? "gemini-flash-latest" : model
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(modelId):generateContent") else {
+            throw CloudError.http(0, "Invalid model name")
+        }
+
+        let body: [String: Any] = [
+            "contents": [[
+                "parts": [
+                    ["inline_data": ["mime_type": "audio/wav", "data": wav(samples).base64EncodedString()]],
+                    ["text": instruction(language: language, customWords: customWords)],
+                ],
+            ]],
+            "generationConfig": ["temperature": 0],
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")   // header, never in the URL
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 200 else {
+            let message = (json?["error"] as? [String: Any])?["message"] as? String
+                ?? String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw CloudError.http(status, String(message.prefix(200)))
+        }
+        let candidate = (json?["candidates"] as? [[String: Any]])?.first
+        let parts = (candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
+        let text = parts.filter { ($0["thought"] as? Bool) != true }
+            .compactMap { $0["text"] as? String }.joined()
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The instruction decides the output style, e.g. Roman Hinglish exactly like WhatsApp typing.
+    static func instruction(language: String, customWords: String) -> String {
+        let style: String
+        switch language {
+        case "hinglish":
+            style = """
+            The speaker mixes Hindi and English (Hinglish). Write EVERYTHING in Roman/Latin letters the way \
+            Indians type on WhatsApp, for example: "Mera naam kya hai? Mujhe nahi pata, kal office mein milte hain." \
+            Never use Devanagari or Urdu script. Keep English words in English. Do not translate.
+            """
+        case "hi":
+            style = "The speech is Hindi. Write it in Devanagari script (हिंदी). Never use Urdu script. Keep English words in English letters. Do not translate."
+        case "en":
+            style = "The speech is English (possibly with an Indian accent). Write it in English."
+        default:
+            style = "Write it in the language that is spoken (language code: \(language)). Do not translate."
+        }
+        var text = """
+        Transcribe this voice note exactly as spoken. \(style) \
+        Add natural punctuation and capitalization. Remove filler sounds like "umm" and "uh". \
+        Output ONLY the transcript text, with no quotes, labels or explanations. If there is no speech, output nothing.
+        """
+        let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !words.isEmpty { text += " Spell these names/words exactly like this: \(words)." }
+        return text
+    }
+
+    /// 16 kHz mono Float32 samples -> 16-bit PCM WAV file.
+    static func wav(_ samples: [Float], sampleRate: UInt32 = 16_000) -> Data {
+        var pcm = Data(capacity: samples.count * 2)
+        for s in samples {
+            var v = Int16(max(-1, min(1, s)) * Float(Int16.max)).littleEndian
+            withUnsafeBytes(of: &v) { pcm.append(contentsOf: $0) }
+        }
+        var d = Data(capacity: 44 + pcm.count)
+        func put(_ string: String) { d.append(contentsOf: Array(string.utf8)) }
+        func put32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { d.append(contentsOf: $0) } }
+        func put16(_ value: UInt16) { var v = value.littleEndian; withUnsafeBytes(of: &v) { d.append(contentsOf: $0) } }
+        put("RIFF"); put32(36 + UInt32(pcm.count)); put("WAVE")
+        put("fmt "); put32(16); put16(1); put16(1); put32(sampleRate); put32(sampleRate * 2); put16(2); put16(16)
+        put("data"); put32(UInt32(pcm.count))
+        d.append(pcm)
+        return d
+    }
+}
+
+/// Stores secrets (the API key) in the iOS Keychain instead of plain UserDefaults.
+enum KeychainStore {
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.dictate",
+         kSecAttrAccount as String: account]
+    }
+
+    static func save(_ value: String, account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+        guard !value.isEmpty else { return }
+        var item = query(account)
+        item[kSecValueData as String] = Data(value.utf8)
+        // Readable while the phone is locked (after first unlock), so background dictation works.
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    static func load(account: String) -> String {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+}

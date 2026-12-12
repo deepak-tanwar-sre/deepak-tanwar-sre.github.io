@@ -53,28 +53,40 @@ struct ContentView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
-                Section("Model") {
-                    Picker("Whisper model", selection: $engine.modelName) {
-                        ForEach(DictationEngine.models, id: \.id) { Text($0.label).tag($0.id) }
+                Section("Engine") {
+                    Picker("Engine", selection: $engine.engineMode) {
+                        Text("Cloud · best Hindi/Hinglish").tag("cloud")
+                        Text("On-device · offline, private").tag("offline")
                     }
-                    if !engine.modelName.hasSuffix(".en") {
+                    .pickerStyle(.segmented)
+
+                    if engine.isCloud {
+                        SecureField("Paste Gemini API key", text: $engine.apiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Link("Get a free key → aistudio.google.com/apikey",
+                             destination: URL(string: "https://aistudio.google.com/apikey")!)
+                            .font(.footnote)
+                        Text("Free tier. Audio is sent to Google for transcription. Use On-device for full privacy.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Picker("Whisper model", selection: $engine.modelName) {
+                            ForEach(DictationEngine.models, id: \.id) { Text($0.label).tag($0.id) }
+                        }
+                    }
+
+                    if engine.isCloud || !engine.modelName.hasSuffix(".en") {
                         Picker("Language", selection: $engine.language) {
                             Text("Hinglish (Roman: \"Mera naam…\")").tag("hinglish")
                             Text("Hindi (हिंदी)").tag("hi"); Text("English").tag("en")
                             Text("Punjabi").tag("pa"); Text("Urdu").tag("ur")
                             Text("Spanish").tag("es"); Text("French").tag("fr")
                         }
-                        if engine.modelName == "openai_whisper-base" && ["hinglish", "hi"].contains(engine.language) {
-                            Button("Tip: switch to Small for much better Hindi/Hinglish") {
-                                engine.modelName = "openai_whisper-small"
-                            }
-                            .font(.footnote)
-                        }
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         TextField("Custom words (names, places…)", text: $engine.customWords)
                             .textInputAutocapitalization(.never)
-                        Text("e.g. Deepak, Tanwar, Gurgaon. Helps Whisper spell them your way.")
+                        Text("e.g. Deepak, Tanwar, Gurgaon. Spelled exactly your way.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Label(engine.modelStatus, systemImage: engine.modelReady ? "checkmark.circle.fill" : "arrow.down.circle")
@@ -84,7 +96,7 @@ struct ContentView: View {
 
                 Section("Set up the keyboard (one time)") {
                     Text("1. Settings → General → Keyboard → Keyboards → Add New Keyboard → **Dictate**")
-                    Text("2. Tap **Dictate** → turn on **Allow Full Access** (needed to talk to this app; your audio stays on the phone)")
+                    Text("2. Tap **Dictate** → turn on **Allow Full Access** (needed to talk to this app)")
                     Text("3. In WhatsApp, hold 🌐 on the keyboard → choose **Dictate** → tap the mic")
                     Button("Open Settings") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }

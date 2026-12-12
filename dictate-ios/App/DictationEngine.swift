@@ -31,7 +31,7 @@ final class DictationEngine: ObservableObject {
     @Published private(set) var history: [String] = UserDefaults.standard.stringArray(forKey: "history") ?? []
 
     @Published var modelName = UserDefaults.standard.string(forKey: "model") ?? "openai_whisper-base.en" {
-        didSet { UserDefaults.standard.set(modelName, forKey: "model"); loadModel() }
+        didSet { UserDefaults.standard.set(modelName, forKey: "model"); if !isCloud { loadModel() } }
     }
     /// "hinglish" = Hindi/English mix written in Roman letters ("Mera naam kya hai").
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "en" {
@@ -41,8 +41,20 @@ final class DictationEngine: ObservableObject {
     @Published var customWords = UserDefaults.standard.string(forKey: "customWords") ?? "" {
         didSet { UserDefaults.standard.set(customWords, forKey: "customWords") }
     }
-    /// Recent session events, shown under Diagnostics so problems can be reported.
-    @Published private(set) var log: [String] = []
+    /// Recent session events, shown under Diagnostics. Persisted, so it survives iOS killing the app.
+    @Published private(set) var log: [String] = UserDefaults.standard.stringArray(forKey: "log") ?? []
+
+    /// "cloud" = Gemini (best Hindi/Hinglish, needs internet) · "offline" = Whisper on the iPhone.
+    @Published var engineMode = UserDefaults.standard.string(forKey: "engine") ?? "offline" {
+        didSet { UserDefaults.standard.set(engineMode, forKey: "engine"); applyEngine() }
+    }
+    @Published var apiKey = KeychainStore.load(account: "gemini") {
+        didSet { KeychainStore.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "gemini"); applyEngine() }
+    }
+    @Published var cloudModel = UserDefaults.standard.string(forKey: "cloudModel") ?? "gemini-flash-latest" {
+        didSet { UserDefaults.standard.set(cloudModel, forKey: "cloudModel") }
+    }
+    var isCloud: Bool { engineMode == "cloud" }
     /// Minutes the background session stays alive after the last dictation (0 = until you stop it).
     @Published var sessionMinutes = UserDefaults.standard.object(forKey: "sessionMinutes") as? Int ?? 15 {
         didSet { UserDefaults.standard.set(sessionMinutes, forKey: "sessionMinutes"); resetIdleTimer() }
@@ -98,8 +110,24 @@ final class DictationEngine: ObservableObject {
             }
         }
 
+        addLog("App launched")   // seeing this after a background period means iOS had killed the app
         publish()
-        loadModel()
+        applyEngine()
+    }
+
+    /// Switch between cloud and on-device engines. Cloud mode frees the Whisper model's memory so
+    /// iOS is far less likely to kill the app in the background.
+    func applyEngine() {
+        if isCloud {
+            whisper = nil
+            loadedModel = ""
+            loadingModel = ""
+            let hasKey = !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
+            modelReady = hasKey
+            modelStatus = hasKey ? "Ready · Cloud (Gemini) · needs internet" : "Paste your free Gemini API key below"
+        } else {
+            loadModel()
+        }
     }
 
     private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
@@ -121,13 +149,14 @@ final class DictationEngine: ObservableObject {
         let time = Date().formatted(date: .omitted, time: .standard)
         log.insert("\(time)  \(line)", at: 0)
         if log.count > 40 { log.removeLast(log.count - 40) }
+        UserDefaults.standard.set(log, forKey: "log")
     }
 
     // MARK: Model
 
     func loadModel() {
         let name = modelName
-        guard loadedModel != name, loadingModel != name else { return }
+        guard !isCloud, loadedModel != name, loadingModel != name else { return }
         loadingModel = name
         modelReady = false
         modelStatus = "Downloading & optimizing model… first time takes 1–5 min. Keep the app open."
@@ -140,7 +169,7 @@ final class DictationEngine: ObservableObject {
                                                   prefillCompute: .cpuOnly)
                 let kit = try await WhisperKit(WhisperKitConfig(model: name, computeOptions: compute, prewarm: true))
                 defer { if self.loadingModel == name { self.loadingModel = "" } }
-                guard name == self.modelName else { return } // user switched model meanwhile
+                guard name == self.modelName, !self.isCloud else { return } // settings changed meanwhile
                 self.whisper = kit
                 self.loadedModel = name
                 self.modelReady = true
@@ -232,6 +261,20 @@ final class DictationEngine: ObservableObject {
 
     private func transcribe(_ audio: [Float]) async {
         guard audio.count > 16_000 / 2 else { return finish(text: "", error: "Too short. Hold on a bit longer.") }
+        if isCloud {
+            do {
+                let started = Date()
+                let raw = try await CloudTranscriber.transcribe(audio, language: language, customWords: customWords,
+                                                                model: cloudModel, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                let text = Self.clean(raw)
+                addLog(String(format: "Cloud transcript in %.1fs", Date().timeIntervalSince(started)))
+                finish(text: text, error: text.isEmpty ? "No speech detected." : nil)
+            } catch {
+                addLog("Cloud failed: \(error.localizedDescription)")
+                finish(text: "", error: error.localizedDescription)
+            }
+            return
+        }
         guard let whisper, modelReady else { return finish(text: "", error: "Model is still loading. Open Dictate and wait for Ready.") }
         do {
             let english = modelName.hasSuffix(".en")
@@ -239,9 +282,14 @@ final class DictationEngine: ObservableObject {
             let lang = english ? "en" : (hinglish ? "hi" : language)
             var options = DecodingOptions(task: .transcribe, language: lang, temperature: 0,
                                           skipSpecialTokens: true, withoutTimestamps: true)
+            // Force the chosen language: no auto-detect, and no prefill cache (it can override the
+            // language token, which made Hindi come out in Urdu script).
+            options.usePrefillPrompt = true
+            options.usePrefillCache = false
+            options.detectLanguage = false
             // A prompt steers Whisper's spelling and script: Roman-letter Hinglish examples make it
             // write "Mera naam kya hai" instead of Devanagari or an English translation.
-            var prompt = hinglish ? Self.hinglishPrompt : ""
+            var prompt = hinglish ? Self.hinglishPrompt : (lang == "hi" ? Self.hindiPrompt : "")
             let words = customWords.trimmingCharacters(in: .whitespacesAndNewlines)
             if !words.isEmpty { prompt += " \(words)." }
             if !prompt.isEmpty, let tokenizer = whisper.tokenizer {
@@ -256,6 +304,8 @@ final class DictationEngine: ObservableObject {
             finish(text: "", error: error.localizedDescription)
         }
     }
+
+    static let hindiPrompt = "नमस्ते, आप कैसे हैं? मेरा नाम दीपक है। मुझे नहीं पता क्या हुआ।"
 
     static let hinglishPrompt =
         "Haan bhai, main theek hoon. Aap kaise ho? Mera naam Deepak hai. Mujhe nahi pata kya hua. " +
